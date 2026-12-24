@@ -2,21 +2,23 @@
 
 A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](https://github.com/anomalyco/blood).
 
-![A diagram drawn in lyne: labelled shapes joined by arrows, a cloud, a cylinder, a star, marker and pen](docs/lyne.png)
+![A diagram drawn in lyne: labelled shapes joined by arrows, a cloud, a cylinder, a star, some of them turned, marker and pen](docs/lyne.png)
 
-> Early experiment: one board, no file export and no rotation yet.
+> Early experiment: one board at a time, and pictures are the only file export.
 
 - **Ink that keeps up.** The line always ends exactly under the pen, and takes about 0.13 ms to redraw per movement with 1,000 shapes on the board. Pen pressure sets the width; with a mouse, speed does.
 - **Shapes with character.** Rectangles, ellipses, diamonds, triangles, hexagons, stars, clouds, cylinders and speech bubbles, each drawn as one confident pen line. Or choose clean or dashed.
 - **Arrows that stick** to shapes and follow them around, and bend by their middle.
+- **Turn anything** by the round handle above it. Right angles catch gently, labels turn along and arrows stay attached.
 - **Handwritten text and labels**, sharp at every zoom.
-- **Opens in about 34 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 700 KB that uses about 23 MB of memory and no CPU while idle.
+- **Opens in about 34 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 870 KB that uses about 23 MB of memory and no CPU while idle.
 - **Saves by itself.** Close it and it reopens where you left off: drawing, view, tool and window.
+- **Saves pictures.** `Ctrl` `S` writes what is selected, or the whole board, as a sharp PNG.
 - **Light and dark.**
 
-| Light | Ink at 350% |
+| Light | Ink at 230% |
 |---|---|
-| ![The same diagram in the light theme](docs/light.png) | ![Smooth loops and a straight line, zoomed in](docs/ink.png) |
+| ![The same diagram in the light theme](docs/light.png) | ![Loops, a zigzag, quick dashes, dots and a heart, zoomed in](docs/ink.png) |
 
 ## Controls
 
@@ -34,8 +36,10 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 | Eraser | `E` or `0` | | Edit text or a label | Double-click, or `Enter` |
 | More shapes | `S` | | Nudge | Arrow keys, with `Shift` for more |
 | Hand | `H` | | Dots on or off | `G` |
+| | | | Save as a PNG picture | `Ctrl` `S` |
+| | | | Turn | Drag the round handle |
 
-While drawing or resizing, `Shift` keeps proportions and snaps lines to steps of 15 degrees. `Alt` draws from the middle, or leaves a copy behind when moving.
+While drawing or resizing, `Shift` keeps proportions and snaps lines and turning to steps of 15 degrees. `Alt` draws from the middle, or leaves a copy behind when moving.
 
 ## Build
 
@@ -46,6 +50,7 @@ pwsh tools/build.ps1     # builds build\lyne.exe
 blood test               # runs the tests
 pwsh tools/measure.ps1   # measures launch time, memory and idle CPU
 pwsh tools/autosave-test.ps1   # checks saving in real windows, in a temporary folder
+pwsh tools/export-test.ps1     # saves pictures through the real Windows dialog, in a temporary folder
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
 ```

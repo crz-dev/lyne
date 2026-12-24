@@ -51,6 +51,12 @@ pub struct Metrics { w: u32 = 0, h: u32 = 0, x: i32 = 0, y: i32 = 0, step_x: i16
 pub struct Matrix { a: u16 = 0, xx: i16 = 1, b: u16 = 0, xy: i16 = 0, c: u16 = 0, yx: i16 = 0, d: u16 = 0, yy: i16 = 1 }
 
 pub extern service Sys {
+    fn load(name: u64) -> u64 = "LoadLibraryW";
+    fn address(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
+    /// Calls the function at `address`. Meant for window procedures, it suits any function that
+    /// takes up to four plain values.
+    fn call(address: u64, a: u64, b: u32, c: u64, d: i64) -> i64 = "CallWindowProcW";
+    fn say(hwnd: u64, text: u64, title: u64, how: u32) -> i32 = "MessageBoxW";
     fn mouse_trail(size: u32, from: Seen, @ptr mut out: [Seen], count: i32, how: u32) -> i32 = "GetMouseMovePointsEx";
     fn pointer_type(id: u32, @ptr mut kind: [u32]) -> i32 = "GetPointerType";
     fn pen_history(id: u32, @ptr mut count: [u32], @ptr mut out: [Pen]) -> i32 = "GetPointerPenInfoHistory";

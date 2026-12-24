@@ -1,0 +1,40 @@
+/// Pixels to a PNG file.
+namespace ink
+
+priv fn put_be(mut out: Vec<u8>, v: u32) {
+    for shift in [24u32, 16u32, 8u32, 0u32] { out.push(((v >> shift) & 0xFFu32).to_u8()) }
+}
+
+priv fn chunk(mut out: Vec<u8>, name: str, data: [u8]) {
+    put_be(mut out, data.len().to_u32())
+    // The checksum covers the name and the data.
+    let from = out.len()
+    for i in 0..4u64 { out.push(name.byte(i)) }
+    for i in 0..data.len() { out.push(data[i]) }
+    put_be(mut out, std.hash.crc32(out[from..out.len()]))
+}
+
+/// Encodes a `w`-wide picture of 0xAARRGGBB pixels as an opaque PNG.
+pub fn png(pixels: [u32], w: u64) -> Vec<u8> {
+    let out: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]
+    let h = if w == 0u64 { 0u64 } else { pixels.len() / w }
+    let head: Vec<u8> = []
+    put_be(mut head, w.to_u32())
+    put_be(mut head, h.to_u32())
+    // 8 bits each of red, green and blue.
+    for v in [8u8, 2u8, 0u8, 0u8, 0u8] { head.push(v) }
+    chunk(mut out, "IHDR", head)
+    let rows: Vec<u8> = Vec.with_capacity<u8>(h * (w * 3u64 + 1u64))
+    for y in 0..h {
+        // Each row holds its difference from the one above, which is nearly all zeros in a drawing.
+        rows.push(2u8)
+        for x in 0..w {
+            let p = pixels[y * w + x]
+            let q = if y > 0u64 { pixels[(y - 1u64) * w + x] } else { 0u32 }
+            for shift in [16u32, 8u32, 0u32] { rows.push((((p >> shift) & 0xFFu32) + 256u32 - ((q >> shift) & 0xFFu32)).to_u8()) }
+        }
+    }
+    chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(rows))
+    chunk(mut out, "IEND", [])
+    out
+}

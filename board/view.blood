@@ -36,6 +36,7 @@ priv const LEVEL: u64 = 34
 priv const ZOOM_IN: u64 = 35
 priv const GRID: u64 = 36
 priv const THEME: u64 = 37
+priv const EXPORT: u64 = 38
 priv const INKS: u64 = 41
 priv const FILLS: u64 = 51
 priv const SIZES: u64 = 54
@@ -70,6 +71,7 @@ priv fn button_name(b: Board, id: u64) -> str {
         21 => "Triangle", 22 => "Hexagon", 23 => "Star", 24 => "Cloud", 25 => "Cylinder", 26 => "Speech bubble"
         31 => "Undo   Ctrl Z", 32 => "Redo   Ctrl Y", 33 => "Zoom out   Ctrl -", 34 => "Back to 100%   Ctrl 0", 35 => "Zoom in   Ctrl +"
         36 => "Dots   G", 37 => if b.light { "Dark" } else { "Light" }
+        38 => "Save as a picture   Ctrl S"
         51 => "No fill", 52 => "Shaded", 53 => "Solid"
         54 => "Small", 55 => "Medium", 56 => "Large"
         57 => "Hand-drawn", 58 => "Clean", 59 => "Dashed"
@@ -146,7 +148,7 @@ priv fn bars(b: Board) -> Vec<Bar> {
     top.x = high((((b.w - top_width * k) * 0.5)).floor(), edge)
     let top_x = top.x
     out.push(top)
-    let look = Bar { x: 0.0, y: edge, tall: 38.0, wide: 36.0, ids: [GRID, THEME].to_vec() }
+    let look = Bar { x: 0.0, y: edge, tall: 38.0, wide: 36.0, ids: [EXPORT, GRID, THEME].to_vec() }
     look.x = b.w - edge - bar_width(look) * k
     // Step below the tools when there is no room beside them.
     if look.x < top_x + (top_width + 10.0) * k { look.y = edge + 60.0 * k }
@@ -247,6 +249,7 @@ priv fn press(mut b: Board, id: u64) {
             b.edits += 1u64
             b.touch_all()
         }
+        38 => b.picture_wanted = true
         61 => duplicate(mut b)
         62 => b.erase_picked()
         _ => {}
@@ -356,11 +359,14 @@ priv fn add_path(b: Board, path: Vec<Node>, a: Area, wider: f32, mut out: Vec<in
     }
 }
 
-/// Adds a filled character with its baseline starting at `at` (pixels), `size` pixels tall.
-priv fn add_glyph(b: Board, code: u32, at: Pt, size: f32, ink: u32, alpha: f32, a: Area, over: bool, mut scene: ink.Scene) {
+/// Adds a filled character with its baseline starting at `at` (pixels), `size` pixels tall and
+/// turned by `turn`.
+priv fn add_glyph(b: Board, code: u32, at: Pt, size: f32, turn: f32, ink: u32, alpha: f32, a: Area, over: bool, mut scene: ink.Scene) {
     let .Some(g) = b.glyphs.get_view(code) else { return }
-    if g.pts.len() == 0u64 || at.x > a.x1 + size || at.x + size * 3.0 < a.x0 || at.y - size * 1.5 > a.y1 || at.y + size < a.y0 { return }
+    if g.pts.len() == 0u64 || at.x > a.x1 + size * 3.0 || at.x + size * 3.0 < a.x0 || at.y - size * 3.0 > a.y1 || at.y + size * 3.0 < a.y0 { return }
     let from = scene.segs.len()
+    let cos: f32 = if turn == 0.0 { 1.0 } else { std.f32.cos(turn) }
+    let sin: f32 = if turn == 0.0 { 0.0 } else { std.f32.sin(turn) }
     let bounds = Area { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
     let start = 0u64
     for e in 0..g.ends.len() {
@@ -368,7 +374,7 @@ priv fn add_glyph(b: Board, code: u32, at: Pt, size: f32, ink: u32, alpha: f32, 
         for i in start..end {
             let p = g.pts[i]
             let q = g.pts[if i + 1u64 < end { i + 1u64 } else { start }]
-            let s = ink.Seg { x0: at.x + p.x * size, y0: at.y + p.y * size, x1: at.x + q.x * size, y1: at.y + q.y * size }
+            let s = ink.Seg { x0: at.x + (p.x * cos - p.y * sin) * size, y0: at.y + (p.x * sin + p.y * cos) * size, x1: at.x + (q.x * cos - q.y * sin) * size, y1: at.y + (q.x * sin + q.y * cos) * size }
             bounds = Area { x0: low(bounds.x0, s.x0), y0: low(bounds.y0, s.y0), x1: high(bounds.x1, s.x0), y1: high(bounds.y1, s.y0) }
             scene.segs.push(s)
         }
@@ -389,7 +395,7 @@ priv fn say(b: Board, text: str, at: Pt, size: f32, ink: u32, a: Area, over: boo
     let x = at.x
     for i in 0..text.len() {
         let code = INTERFACE + text.byte(i).to_u32()
-        add_glyph(b, code, Pt { x, y: at.y }, size * b.k, ink, 1.0, a, over, mut scene)
+        add_glyph(b, code, Pt { x, y: at.y }, size * b.k, 0.0, ink, 1.0, a, over, mut scene)
         x += wide(b.glyphs, code) * size * b.k
     }
 }
@@ -417,9 +423,10 @@ priv fn add_shape(b: Board, s: Shape, a: Area, mut scene: ink.Scene) {
     add_path(b, s.path, a, 0.0, mut scene.segs)
     mark(mut scene, from, dye, (if s.kind == .Marker { 0.36 } else { 1.0 }) * fade, false, c, false)
     let size = s.font * scale(b)
+    let m = middle(box_of(s))
     for i in 0..s.letters.len() {
         let l = s.letters[i]
-        if l.code > 32u32 { add_glyph(b, l.code, to_screen(b, Pt { x: l.x, y: l.y }), size, dye, fade, a, false, mut scene) }
+        if l.code > 32u32 { add_glyph(b, l.code, to_screen(b, turned(Pt { x: l.x, y: l.y }, m, s.turn)), size, s.turn, dye, fade, a, false, mut scene) }
     }
 }
 
@@ -436,8 +443,9 @@ priv fn add_line(xy: [f32], r: f32, ink: u32, alpha: f32, over: bool, mut scene:
     mark(mut scene, from, ink, alpha, false, bounds, over)
 }
 
-priv fn add_frame(f: Area, r: f32, ink: u32, alpha: f32, mut scene: ink.Scene) {
-    add_line([f.x0, f.y0, f.x1, f.y0, f.x1, f.y1, f.x0, f.y1, f.x0, f.y0], r, ink, alpha, false, mut scene)
+priv fn add_frame(f: Area, turn: f32, r: f32, ink: u32, alpha: f32, mut scene: ink.Scene) {
+    let c = corners(f, turn)
+    add_line([c[0].x, c[0].y, c[1].x, c[1].y, c[2].x, c[2].y, c[3].x, c[3].y, c[0].x, c[0].y], r, ink, alpha, false, mut scene)
 }
 
 /// Boxes and handles around what is picked, and the text caret.
@@ -449,7 +457,7 @@ priv fn add_selection(b: Board, a: Area, mut scene: ink.Scene) {
         let from = scene.segs.len()
         add_path(b, s.path, a, 3.5 * k, mut scene.segs)
         mark(mut scene, from, t.accent, 0.35, false, grown(screen_area(b, s.bounds), 6.0 * k), false)
-        if s.kind == .Text { add_frame(grown(screen_area(b, s.bounds), 3.0 * k), 1.5 * k, t.accent, 0.5, mut scene) }
+        if s.kind == .Text { add_frame(grown(screen_area(b, box_of(s)), 3.0 * k), s.turn, 1.5 * k, t.accent, 0.5, mut scene) }
     }
     if b.drag == .Lasso && b.strayed {
         let l = screen_area(b, lasso(b))
@@ -458,7 +466,7 @@ priv fn add_selection(b: Board, a: Area, mut scene: ink.Scene) {
             scene.segs.push(ink.Seg { x0: e.0, y0: e.1, x1: e.2, y1: e.3 })
         }
         mark(mut scene, from, t.accent, 0.1, true, l, false)
-        add_frame(l, 0.55 * k, t.accent, 0.8, mut scene)
+        add_frame(l, 0.0, 0.55 * k, t.accent, 0.8, mut scene)
     }
     if find(b, b.editing) is .Some(i) { add_caret(b, b.shapes[i], t, mut scene) }
     let n = picked_count(b)
@@ -472,14 +480,18 @@ priv fn add_selection(b: Board, a: Area, mut scene: ink.Scene) {
         for i in 0..b.shapes.len() {
             let s = b.shapes[i]
             if !s.on { continue }
-            let box = if s.kind.inked() || s.kind.straight() { s.bounds } else { Area { x0: s.a.x, y0: s.a.y, x1: s.z.x, y1: s.z.y } }
-            add_frame(grown(screen_area(b, box), 3.0 * k), 0.55 * k, t.accent, 0.45, mut scene)
+            add_frame(grown(screen_area(b, own_box(s)), 3.0 * k), s.turn, 0.55 * k, t.accent, 0.45, mut scene)
         }
     }
     if b.drag == .Lasso { return }
     let f = picked_frame(b)
-    add_frame(f, 0.6 * k, t.accent, 0.9, mut scene)
-    for p in [Pt { x: f.x0, y: f.y0 }, Pt { x: f.x1, y: f.y0 }, Pt { x: f.x1, y: f.y1 }, Pt { x: f.x0, y: f.y1 }] { add_handle(p, 4.5 * k, 2.5 * k, k, t, false, mut scene) }
+    let turn = picked_turn(b)
+    add_frame(f, turn, 0.6 * k, t.accent, 0.9, mut scene)
+    let knob = turn_handle(b)
+    let top = turned(Pt { x: (f.x0 + f.x1) * 0.5, y: f.y0 }, middle(f), turn)
+    add_line([top.x, top.y, knob.x, knob.y], 0.6 * k, t.accent, 0.9, false, mut scene)
+    add_handle(knob, 5.0 * k, 5.0 * k, k, t, false, mut scene)
+    for p in corners(f, turn) { add_handle(p, 4.5 * k, 2.5 * k, k, t, false, mut scene) }
 }
 
 priv fn add_handle(p: Pt, half: f32, radius: f32, k: f32, t: Theme, filled: bool, mut scene: ink.Scene) {
@@ -494,20 +506,29 @@ priv fn add_caret(b: Board, s: Shape, t: Theme, mut scene: ink.Scene) {
     let to = std.num.max(b.caret, b.anchor)
     let rise = 1.0 * s.font
     let fall = 0.32 * s.font
+    let m = middle(box_of(s))
     // One highlight for each line of selected text.
     let i = from
     while i < to && to < s.letters.len() {
         let j = i
         while j < to && s.letters[j + 1u64].y == s.letters[i].y { j += 1u64 }
-        let p = to_screen(b, Pt { x: s.letters[i].x, y: s.letters[i].y - rise })
-        let q = to_screen(b, Pt { x: s.letters[j].x, y: s.letters[j].y + fall })
-        if q.x > p.x { scene.panels.push(ink.Panel { x0: p.x, y0: p.y, x1: q.x, y1: q.y, radius: 2.0 * b.k, alpha: 0.35, ink: t.accent }) }
+        let from = scene.segs.len()
+        let bounds = Area {}
+        let l = Area { x0: s.letters[i].x, y0: s.letters[i].y - rise, x1: s.letters[j].x, y1: s.letters[j].y + fall }
+        let c: [Pt; 4] = [Pt { x: l.x0, y: l.y0 }, Pt { x: l.x1, y: l.y0 }, Pt { x: l.x1, y: l.y1 }, Pt { x: l.x0, y: l.y1 }]
+        for n in 0..4u64 {
+            let p = to_screen(b, turned(c[n], m, s.turn))
+            let q = to_screen(b, turned(c[(n + 1u64) % 4u64], m, s.turn))
+            scene.segs.push(ink.Seg { x0: p.x, y0: p.y, x1: q.x, y1: q.y })
+            bounds = joined(bounds, around(p, 1.0))
+        }
+        mark(mut scene, from, t.accent, 0.35, true, bounds, false)
         i = j + 1u64
     }
     if b.caret < s.letters.len() {
         let l = s.letters[b.caret]
-        let p = to_screen(b, Pt { x: l.x, y: l.y - rise * 0.95 })
-        let q = to_screen(b, Pt { x: l.x, y: l.y + fall * 0.8 })
+        let p = to_screen(b, turned(Pt { x: l.x, y: l.y - rise * 0.95 }, m, s.turn))
+        let q = to_screen(b, turned(Pt { x: l.x, y: l.y + fall * 0.8 }, m, s.turn))
         add_line([p.x, p.y, q.x, q.y], 0.9 * b.k, t.accent, 1.0, false, mut scene)
     }
 }
@@ -666,6 +687,11 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
                     icon(o, k, [10.0 + x * 6.4, 10.0 + y * 6.4, 10.0 + x * 8.2, 10.0 + y * 8.2], 0.8, c, mut scene)
                 }
             }
+        }
+        38 => {
+            icon(o, k, [10.0, 3.0, 10.0, 12.5], 0.8, c, mut scene)
+            icon(o, k, [6.2, 8.8, 10.0, 12.6, 13.8, 8.8], 0.8, c, mut scene)
+            icon(o, k, [3.0, 12.5, 3.0, 15.8, 4.2, 17.0, 15.8, 17.0, 17.0, 15.8, 17.0, 12.5], 0.8, c, mut scene)
         }
         51 => shape_icon(o, k, Kind.Rect, Pt { x: 3.0, y: 3.0 }, Pt { x: 17.0, y: 17.0 }, c, mut scene)
         52 => {

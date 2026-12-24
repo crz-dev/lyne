@@ -562,11 +562,23 @@ priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
         if s.style.fill == 1u32 { shade(mut s.hatch, line, label_box(s), seed + 500u32, s.style.size, r) }
     }
     let b = Area {}
-    if s.kind == .Text {
-        letter(mut s, glyphs)
-        b = Area { x0: s.a.x, y0: s.a.y, x1: s.z.x, y1: s.z.y }
+    if s.kind == .Text { letter(mut s, glyphs) }
+    let c = middle(box_of(s))
+    if s.turn != 0.0 {
+        for i in 0..s.area.len() { s.area[i] = turned(s.area[i], c, s.turn) }
+        for i in 0..s.path.len() {
+            let p = turned(Pt { x: s.path[i].x, y: s.path[i].y }, c, s.turn)
+            s.path[i].x = p.x
+            s.path[i].y = p.y
+        }
+        for i in 0..s.hatch.len() {
+            let p = turned(Pt { x: s.hatch[i].x, y: s.hatch[i].y }, c, s.turn)
+            s.hatch[i].x = p.x
+            s.hatch[i].y = p.y
+        }
     }
+    if s.kind == .Text { for p in corners(box_of(s), s.turn) { b = joined(b, around(p, 0.01)) } }
     for i in 0..s.path.len() { b = joined(b, around(Pt { x: s.path[i].x, y: s.path[i].y }, s.path[i].r)) }
-    for i in 0..s.letters.len() { b = joined(b, around(Pt { x: s.letters[i].x + s.font * 0.3, y: s.letters[i].y - s.font * 0.3 }, s.font * 1.1)) }
+    for i in 0..s.letters.len() { b = joined(b, around(turned(Pt { x: s.letters[i].x + s.font * 0.3, y: s.letters[i].y - s.font * 0.3 }, c, s.turn), s.font * 1.1)) }
     s.bounds = b
 }

@@ -127,3 +127,24 @@ test "blended pixels stay opaque" {
     assert mix(0xFF000000u32, 0xFFFFFFFFu32, 128u32) == 0xFF7F7F7Fu32
     assert mix(0xFF111113u32, 0xFFEBEBF0u32, 0u32) == 0xFF111113u32
 }
+
+test "a PNG unpacks to the same pixels" {
+    let px: Vec<u32> = []
+    for i in 0..35u64 { px.push(0xFF000000u32 | ((i * 7919u64 * 31u64) % 16777216u64).to_u32()) }
+    let bytes = png(px, 7u64)
+    // Signature, then IHDR with its known checksum position, then IDAT.
+    assert bytes[1] == 0x50u8 && bytes[19] == 7u8 && bytes[23] == 5u8
+    assert bytes[37] == 0x49u8 && bytes[38] == 0x44u8
+    let size = (bytes[33].to_u64() << 24u64) + (bytes[34].to_u64() << 16u64) + (bytes[35].to_u64() << 8u64) + bytes[36].to_u64()
+    assert bytes.len() == 41u64 + size + 4u64 + 12u64
+    let raw = std.compress.deflate.inflate_zlib(bytes[41u64..41u64 + size], std.compress.deflate.Options.default())?
+    assert raw.len() == 5u64 * 22u64
+    let above = Vec.filled<u32>(21u64, 0u32)
+    for y in 0..5u64 {
+        assert raw[y * 22u64] == 2u8
+        for i in 0..21u64 {
+            above[i] = (above[i] + raw[y * 22u64 + 1u64 + i].to_u32()) & 0xFFu32
+            assert above[i] == (px[y * 7u64 + i / 3u64] >> (16u64 - i % 3u64 * 8u64).to_u32()) & 0xFFu32
+        }
+    }
+}

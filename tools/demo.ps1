@@ -53,9 +53,9 @@ Key 0x41; Stroke 950,325,610,300; Stroke 780,342,790,410
 Key 0x1B; Key 0x54; Click 820 440; Write-Text 'not yet'; Key 27
 # Extra shapes
 Key 0x53; $bar = [math]::Floor(($w - 494) / 2); $row = [math]::Floor($bar + 228 - 120)
-Click ($row + 6 + 38*3 + 19) 97; Look ink 7; Look fill 2; Stroke 130,430,330,560; Label 'cloud'
+Click ($row + 6 + 38*3 + 19) 97; Look ink 7; Look fill 2; Stroke 130,430,330,560; Label 'cloud'; Stroke 230,402,206,405
 Key 0x53; Click ($row + 6 + 38*4 + 19) 97; Look ink 4; Look fill 0; Stroke 400,430,520,570
-Key 0x53; Click ($row + 6 + 38*2 + 19) 97; Look ink 2; Look fill 2; Stroke 980,430,1090,540
+Key 0x53; Click ($row + 6 + 38*2 + 19) 97; Look ink 2; Look fill 2; Stroke 980,430,1090,540; Stroke 1035,402,1062,408
 # Marker, then pen
 Key 0x4D; Look ink 4 $false $false; Stroke 610,508,800,504
 Key 0x50; Look ink 0 $false $false

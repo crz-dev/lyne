@@ -116,6 +116,31 @@ test "redrawing only what changed matches a full redraw, whatever is done" {
         assert stale(mut b, mut px) == 0u64
         b.erase_picked()
         assert stale(mut b, mut px) == 0u64
+        // Turning one shape, sizing it while turned, then turning several.
+        draw(mut b, .Hexagon, at(700.0, 200.0), at(860.0, 300.0))
+        for i in 0..9u64 {
+            if i == 0u64 { b.down(turn_handle(b), false) } else { b.moved(at(780.0 + i.to_f32() * 12.0, 150.0 + i.to_f32() * 9.0)) }
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
+        assert stale(mut b, mut px) == 0u64
+        let c = corners(picked_frame(b), picked_turn(b))[2]
+        b.down(c, false)
+        for i in 1..5u64 {
+            b.moved(at(c.x + i.to_f32() * 9.0, c.y + i.to_f32() * 11.0))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
+        b.key(0x41u64, true, false)
+        assert stale(mut b, mut px) == 0u64
+        let knob = turn_handle(b)
+        b.down(knob, false)
+        for i in 1..5u64 {
+            b.moved(at(knob.x + i.to_f32() * 30.0, knob.y + i.to_f32() * 12.0))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
+        assert stale(mut b, mut px) == 0u64
         // Text, on its own and in a shape.
         choose(mut b, .Select)
         b.double(at(700.0, 560.0))
@@ -570,4 +595,100 @@ test "a picture holds the drawing and none of the interface" {
         // The board itself is untouched.
         assert b.shapes.len() == 1u64 && b.glyphs.len() > 100u64
     }
+}
+
+priv fn turn_by(mut b: Board, degrees: f32) {
+    let knob = turn_handle(b)
+    let c = middle(picked_frame(b))
+    let to = turned(knob, c, degrees * 0.01745329)
+    b.moved(knob)
+    b.down(knob, false)
+    b.moved(between(knob, to, 0.5))
+    b.moved(to)
+    b.up()
+}
+
+test "turning: the handle, right angles, undo, and clicking a turned shape" {
+    let b = fresh()
+    draw(mut b, .Rect, at(400.0, 300.0), at(600.0, 340.0))
+    turn_by(mut b, 30.0)
+    assert near(b.shapes[0].turn, 30.0 * 0.01745329)
+    assert near(middle(box_of(b.shapes[0])).x, 500.0)
+    // Nearly a right angle becomes one.
+    turn_by(mut b, 59.0)
+    assert near(b.shapes[0].turn, 1.5707963)
+    assert b.shapes[0].bounds.y1 - b.shapes[0].bounds.y0 > 195.0
+    // Inside it, on its outline, and where it was before.
+    assert touches(b.shapes[0], at(500.0, 400.0), 4.0) == 1u64
+    assert touches(b.shapes[0], at(500.0, 420.0), 4.0) == 2u64
+    assert touches(b.shapes[0], at(590.0, 320.0), 4.0) == 0u64
+    b.undo()
+    b.undo()
+    assert b.shapes[0].turn == 0.0
+    b.redo()
+    assert near(b.shapes[0].turn, 30.0 * 0.01745329)
+    b.key(0x41u64, true, false)
+    b.shift = true
+    turn_by(mut b, 17.0)
+    assert near(b.shapes[0].turn, 45.0 * 0.01745329)
+}
+
+test "sizing a turned shape keeps the opposite corner still" {
+    let b = fresh()
+    draw(mut b, .Rect, at(400.0, 250.0), at(600.0, 350.0))
+    turn_by(mut b, 40.0)
+    let was = corners(box_of(b.shapes[0]), b.shapes[0].turn)
+    let grip = corners(picked_frame(b), picked_turn(b))[2]
+    drag(mut b, grip, at(grip.x + 60.0, grip.y + 45.0))
+    let now = corners(box_of(b.shapes[0]), b.shapes[0].turn)
+    assert apart(was[0], now[0]) < 0.05
+    assert apart(now[2], at(was[2].x + 60.0, was[2].y + 45.0)) < 0.05
+}
+
+test "turning several shapes together keeps their distances, ink and arrows included" {
+    let b = fresh()
+    draw(mut b, .Rect, at(300.0, 200.0), at(400.0, 280.0))
+    draw(mut b, .Rect, at(600.0, 200.0), at(700.0, 280.0))
+    draw(mut b, .Arrow, at(390.0, 240.0), at(610.0, 240.0))
+    draw(mut b, .Pen, at(300.0, 400.0), at(500.0, 420.0))
+    b.key(0x41u64, true, false)
+    let long = apart(b.shapes[3].pts[0], b.shapes[3].pts[b.shapes[3].pts.len() - 1u64])
+    turn_by(mut b, 90.0)
+    let p = middle(box_of(b.shapes[0]))
+    let q = middle(box_of(b.shapes[1]))
+    assert near(apart(p, q), 300.0) && near(p.x, q.x)
+    assert near(apart(b.shapes[3].pts[0], b.shapes[3].pts[b.shapes[3].pts.len() - 1u64]), long)
+    // The arrow now runs down between them, still attached.
+    let a = b.shapes[2]
+    assert a.from.id == b.shapes[0].id && (a.a.x - a.z.x).abs() < 3.0 && a.z.y - a.a.y > 150.0
+}
+
+test "typing in turned text keeps its start in place" {
+    let b = fresh()
+    b.key(0x54u64, false, false)
+    click(mut b, at(500.0, 300.0))
+    write(mut b, "abc")
+    b.key(0x1Bu64, false, false)
+    turn_by(mut b, 60.0)
+    let was = corners(box_of(b.shapes[0]), b.shapes[0].turn)[0]
+    b.key(0x0Du64, false, false)
+    b.key(0x23u64, false, false)
+    write(mut b, " and more")
+    let now = corners(box_of(b.shapes[0]), b.shapes[0].turn)[0]
+    assert apart(was, now) < 0.05
+    // Clicking the far end of the turned line puts the caret there.
+    let s = b.shapes[0].clone()
+    let end = s.letters[s.text.len()]
+    click(mut b, to_screen(b, turned(at(end.x, end.y - 5.0), middle(box_of(s)), s.turn)))
+    assert b.caret == s.text.len()
+}
+
+test "Ctrl S and its button ask for a picture" {
+    let b = fresh()
+    b.key(0x53u64, true, false)
+    assert b.picture_wanted
+    b.picture_wanted = false
+    let r = button(b, EXPORT)
+    click(mut b, middle(r))
+    assert b.picture_wanted
 }

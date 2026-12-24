@@ -17,6 +17,8 @@ priv fn sample() -> Board {
     b.double(at(700.0, 420.0))
     write(mut b, "Saved, too")
     b.key(0x1Bu64, false, false)
+    b.shapes[3].turn = 0.7
+    build(mut b.shapes[3], b.glyphs)
     b.light = true
     b.wheel(at(50.0, 90.0), 50.0, false, true)
     b
@@ -95,4 +97,24 @@ test "nonsense with a valid checksum is refused without crashing" {
             let _ = decode(bad.view_of(), 1.0)
         }
     }
+}
+
+test "boards from before turning existed still open" {
+    let b = small()
+    let now = encode(b, PLACE)
+    let words = now.len() / 4u64 - 2u64
+    // The turn of the only shape comes before its font, two ends, two counts and two letters.
+    let skip = words - 12u64
+    let old = std.bytes.Bytes.new()
+    for i in 0..words {
+        if i == skip { continue }
+        old.push_u32_le(if i == 1u64 { 2u32 } else { std.bytes.load_u32_le(now.view_of(), i * 4u64) })
+    }
+    let sum = checksum(old.view_of(), old.len())
+    old.push_u64_le(sum)
+    let .Some(back) = decode(old.view_of(), 1.0) else { assert false; return }
+    // Saved again, it is the same board in the new form.
+    let again = encode(back.board, back.place)
+    assert again.len() == now.len()
+    for i in 0..now.len() { assert again.view_of()[i] == now.view_of()[i] }
 }

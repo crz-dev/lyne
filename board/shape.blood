@@ -57,6 +57,9 @@ pub struct Shape {
     /// Opposite corners, `a` at the top left; for lines and arrows, their two ends.
     a: Pt = Pt {}
     z: Pt = Pt {}
+    /// How far a box or text is turned about its middle, in radians. Its corners, letters and
+    /// label stay as if it were upright; everything else below is already turned.
+    turn: f32 = 0.0
     /// How far a line's middle is pushed sideways, as a share of its length.
     bow: f32 = 0.0
     /// The smoothed path of a pen, and how hard it pressed (0 to 1) at each point.
@@ -88,6 +91,35 @@ priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 priv fn limit(v: f32, lo: f32, hi: f32) -> f32 { high(lo, low(hi, v)) }
 priv fn apart(p: Pt, q: Pt) -> f32 { ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).sqrt() }
 priv fn between(p: Pt, q: Pt, t: f32) -> Pt { Pt { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t } }
+priv fn middle(a: Area) -> Pt { Pt { x: (a.x0 + a.x1) * 0.5, y: (a.y0 + a.y1) * 0.5 } }
+priv fn box_of(s: Shape) -> Area { Area { x0: s.a.x, y0: s.a.y, x1: s.z.x, y1: s.z.y } }
+
+/// `p` turned about `c`.
+priv fn turned(p: Pt, c: Pt, turn: f32) -> Pt {
+    if turn == 0.0 { return p }
+    let cos = std.f32.cos(turn)
+    let sin = std.f32.sin(turn)
+    let x = p.x - c.x
+    let y = p.y - c.y
+    Pt { x: c.x + x * cos - y * sin, y: c.y + x * sin + y * cos }
+}
+
+/// The corners of `a` turned about its middle, clockwise from the top left.
+priv fn corners(a: Area, turn: f32) -> [Pt; 4] {
+    let c = middle(a)
+    [turned(Pt { x: a.x0, y: a.y0 }, c, turn), turned(Pt { x: a.x1, y: a.y0 }, c, turn), turned(Pt { x: a.x1, y: a.y1 }, c, turn), turned(Pt { x: a.x0, y: a.y1 }, c, turn)]
+}
+
+/// The same direction between half a turn back and half a turn on.
+priv fn wrapped(turn: f32) -> f32 { turn - 6.2831853 * std.f32.round(turn / 6.2831853) }
+
+/// Rounds a direction to a right angle when it is nearly one, or to 15 degrees when `coarse`.
+priv fn snapped(turn: f32, coarse: bool) -> f32 {
+    let step: f32 = if coarse { 0.2617994 } else { 1.5707963 }
+    let near = std.f32.round(turn / step) * step
+    wrapped(if coarse || (turn - near).abs() < 0.045 { near } else { turn })
+}
+
 priv fn inside(a: Area, p: Pt) -> bool { p.x >= a.x0 && p.x < a.x1 && p.y >= a.y0 && p.y < a.y1 }
 priv fn grown(a: Area, by: f32) -> Area { Area { x0: a.x0 - by, y0: a.y0 - by, x1: a.x1 + by, y1: a.y1 + by } }
 priv fn joined(a: Area, b: Area) -> Area {
@@ -123,7 +155,9 @@ priv fn slide(mut s: Shape, dx: f32, dy: f32) {
 /// `slack` is how near counts as on.
 priv fn touches(s: Shape, p: Pt, slack: f32) -> u64 {
     if !inside(grown(s.bounds, slack), p) { return 0u64 }
-    if s.kind == .Text { return 2u64 }
+    // Letters are kept upright, so look from their side.
+    let q = turned(p, middle(box_of(s)), -s.turn)
+    if s.kind == .Text { return if inside(grown(box_of(s), slack), q) { 2u64 } else { 0u64 } }
     for i in 0..s.path.len() {
         let n = s.path[i]
         let m = if i == 0u64 || n.lift { n } else { s.path[i - 1u64] }
@@ -133,7 +167,7 @@ priv fn touches(s: Shape, p: Pt, slack: f32) -> u64 {
     if s.style.fill != 0u32 { return 2u64 }
     for i in 0..s.letters.len() {
         let l = s.letters[i]
-        if (l.x - p.x).abs() < s.font * 0.7 && (l.y - s.font * 0.3 - p.y).abs() < s.font * 0.7 { return 2u64 }
+        if (l.x - q.x).abs() < s.font * 0.7 && (l.y - s.font * 0.3 - q.y).abs() < s.font * 0.7 { return 2u64 }
     }
     1u64
 }
