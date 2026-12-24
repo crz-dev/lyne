@@ -1,17 +1,24 @@
 namespace board
 
 priv fn sample() -> Board {
-    let b = Board.new(1.0)
-    b.resize(640.0, 480.0)
-    b.down(Pt { x: 100.0, y: 150.0 }, false)
-    b.moved(Pt { x: 160.0, y: 190.0 })
-    b.moved(Pt { x: 220.0, y: 140.0 })
-    b.up()
-    b.key(0x52u64, false, false)
-    b.down(Pt { x: 300.0, y: 200.0 }, false)
-    b.moved(Pt { x: 420.0, y: 330.0 })
-    b.up()
-    b.wheel(Pt { x: 50.0, y: 90.0 }, 120.0, false, true)
+    let b = fresh()
+    for kind in KINDS {
+        if kind == .Text { continue }
+        b.style = Style { color: 4, fill: 1, size: 2, line: 2 }
+        let x = 150.0 + number(kind).to_f32() * 40.0
+        draw(mut b, kind, at(x, 150.0), at(x + 60.0, 230.0))
+    }
+    draw(mut b, .Rect, at(200.0, 300.0), at(300.0, 380.0))
+    draw(mut b, .Rect, at(500.0, 300.0), at(600.0, 380.0))
+    draw(mut b, .Arrow, at(290.0, 340.0), at(510.0, 340.0))
+    b.key(0x41u64, true, false)
+    b.key(0x47u64, true, false)
+    b.key(0x1Bu64, false, false)
+    b.double(at(700.0, 420.0))
+    write(mut b, "Saved, too")
+    b.key(0x1Bu64, false, false)
+    b.light = true
+    b.wheel(at(50.0, 90.0), 50.0, false, true)
     b
 }
 
@@ -22,16 +29,25 @@ test "a saved board comes back the same" {
     let bytes = encode(b, PLACE)
     let .Some(back) = decode(bytes.view_of(), 1.0) else { assert false; return }
     assert back.place == PLACE
-    assert back.board.shapes.len() == 2u64
-    assert back.board.tool == .Rect
+    assert back.board.shapes.len() == b.shapes.len()
+    assert back.board.tool == b.tool && back.board.light && back.board.style == b.style
     // Saving it again gives the same file, so nothing was lost or changed.
     let again = encode(back.board, back.place)
     assert again.len() == bytes.len()
     for i in 0..bytes.len() { assert again.view_of()[i] == bytes.view_of()[i] }
-    // The areas used to decide what to redraw are rebuilt too.
-    for i in 0..2u64 {
-        assert back.board.shapes[i].x0 == b.shapes[i].x0 && back.board.shapes[i].y1 == b.shapes[i].y1
+    // What is drawn is rebuilt just as it was. Moved shapes may differ by rounding.
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        let t = back.board.shapes[i]
+        assert s.path.len() == t.path.len() && s.letters.len() == t.letters.len()
+        for j in 0..s.path.len() { assert near(s.path[j].x, t.path[j].x) && near(s.path[j].y, t.path[j].y) && near(s.path[j].r, t.path[j].r) }
+        assert near(s.bounds.x0, t.bounds.x0) && near(s.bounds.y1, t.bounds.y1)
     }
+    // New shapes never reuse a saved number.
+    let c = back.board
+    c.resize(1000.0, 640.0)
+    draw(mut c, .Rect, at(300.0, 300.0), at(400.0, 400.0))
+    for i in 0..c.shapes.len() - 1u64 { assert c.shapes[i].id != c.shapes[c.shapes.len() - 1u64].id }
 }
 
 test "an empty board can be saved" {
@@ -39,14 +55,23 @@ test "an empty board can be saved" {
     assert decode(bytes.view_of(), 1.0).is_some()
 }
 
+priv fn small() -> Board {
+    let b = fresh()
+    draw(mut b, .Rect, at(200.0, 300.0), at(300.0, 380.0))
+    b.key(0x0Du64, false, false)
+    write(mut b, "ok")
+    b.key(0x1Bu64, false, false)
+    b
+}
+
 test "cut-off files are refused at every length" {
-    let bytes = encode(sample(), PLACE)
+    let bytes = encode(small(), PLACE)
     let all = bytes.view_of()
     for n in 0..all.len() { assert decode(all[0..n], 1.0).is_none() }
 }
 
 test "a change to any byte is noticed" {
-    let bytes = encode(sample(), PLACE)
+    let bytes = encode(small(), PLACE)
     let copy: Vec<u8> = []
     for i in 0..bytes.len() { copy.push(bytes.view_of()[i]) }
     for i in 0..copy.len() {
@@ -56,4 +81,18 @@ test "a change to any byte is noticed" {
         copy[i] = was
     }
     assert decode(copy, 1.0).is_some()
+}
+
+test "nonsense with a valid checksum is refused without crashing" {
+    let bytes = encode(small(), PLACE)
+    let end = bytes.len() - 8u64
+    for word in 2..end / 4u64 {
+        for value in [0xFFFFFFFFu32, 0x7FC00000u32, 0x00FFFFFFu32] {
+            let bad = std.bytes.Bytes.new()
+            for i in 0..end / 4u64 { bad.push_u32_le(if i == word { value } else { std.bytes.load_u32_le(bytes.view_of(), i * 4u64) }) }
+            let sum = checksum(bad.view_of(), end)
+            bad.push_u64_le(sum)
+            let _ = decode(bad.view_of(), 1.0)
+        }
+    }
 }

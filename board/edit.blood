@@ -1,0 +1,773 @@
+/// Changing what is already drawn: picking, moving, resizing, text, and undoing all of it.
+namespace board
+
+// ---- History ----
+
+/// One shape added (`was` is `.None`), removed (`now` is `.None`) or replaced, at index `at`.
+priv struct Change { at: u64, was: Option<Shape>, now: Option<Shape> }
+
+/// What one undo takes back. Its changes were made in order.
+priv struct Step { changes: Vec<Change> = [] }
+
+/// A copy of shape `at` from before it was changed.
+priv struct Was { at: u64, shape: Shape }
+
+priv const MOST_STEPS: u64 = 400
+
+priv fn record(mut b: Board, move changes: Vec<Change>) {
+    if b.past.len() >= MOST_STEPS { let _ = try b.past.remove(0u64) }
+    b.past.push(Step { changes })
+    b.future.clear()
+    b.edits += 1u64
+}
+
+/// Puts `to` where `from` is.
+priv fn swap_in(mut b: Board, at: u64, from: Option<Shape>, to: Option<Shape>) {
+    if from is .Some(_) { touch_at(mut b, at) }
+    if to is .Some(s) {
+        let fresh = s.clone()
+        fresh.on = b.tool == .Select
+        if from is .Some(_) { b.shapes[at] = fresh } else { let _ = try b.shapes.insert(at, fresh) }
+        touch_at(mut b, at)
+    } else {
+        let _ = try b.shapes.remove(at)
+    }
+}
+
+pub fn Board.undo(mut b: Board) {
+    if b.drag != .None { cancel(mut b); return }
+    stop_typing(mut b)
+    let .Some(step) = (try b.past.pop()).ok() else { return }
+    unpick(mut b)
+    let i = step.changes.len()
+    while i > 0u64 {
+        i -= 1u64
+        swap_in(mut b, step.changes[i].at, step.changes[i].now, step.changes[i].was)
+    }
+    b.future.push(step)
+    after_history(mut b)
+}
+
+pub fn Board.redo(mut b: Board) {
+    if b.drag != .None { return }
+    stop_typing(mut b)
+    let .Some(step) = (try b.future.pop()).ok() else { return }
+    unpick(mut b)
+    for i in 0..step.changes.len() { swap_in(mut b, step.changes[i].at, step.changes[i].was, step.changes[i].now) }
+    b.past.push(step)
+    after_history(mut b)
+}
+
+priv fn after_history(mut b: Board) {
+    b.edits += 1u64
+    touch_picked(mut b)
+    touch_bars(mut b)
+    if b.shapes.len() <= 1u64 { b.touch_all() }
+}
+
+/// Remembers every picked shape, and every arrow stuck to one, before they change.
+priv fn hold(mut b: Board) {
+    b.before.clear()
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        let stuck = s.kind == .Arrow && (is_picked(b, s.from.id) || is_picked(b, s.to.id))
+        if s.on || stuck { b.before.push(Was { at: i, shape: s.clone() }) }
+    }
+}
+
+/// Records whatever changed since `hold` as one step.
+priv fn settle_changes(mut b: Board) {
+    let before = std.mem.replace(mut b.before, [])
+    touch_picked(mut b)
+    touch_bars(mut b)
+    let changes: Vec<Change> = []
+    for w in move before {
+        if same(w.shape, b.shapes[w.at]) { continue }
+        changes.push(Change { at: w.at, now: .Some(b.shapes[w.at].clone()), was: .Some(w.shape) })
+    }
+    if changes.len() > 0u64 { record(mut b, changes) }
+}
+
+priv fn same(s: Shape, t: Shape) -> bool {
+    s.style == t.style && s.group == t.group && s.bow == t.bow && s.font == t.font && s.from == t.from && s.to == t.to && s.text == t.text
+        && s.a.x == t.a.x && s.a.y == t.a.y && s.z.x == t.z.x && s.z.y == t.z.y
+}
+
+/// Undoes a drag that is still going on.
+priv fn put_back(mut b: Board) {
+    let before = std.mem.replace(mut b.before, [])
+    for w in move before { b.shapes[w.at] = w.shape }
+}
+
+// ---- Picking ----
+
+priv fn is_picked(b: Board, id: u32) -> bool {
+    if find(b, id) is .Some(i) { b.shapes[i].on } else { false }
+}
+
+/// The topmost shape at `p`. `least` is how squarely it must be hit (see `touches`).
+priv fn shape_at(b: Board, p: Pt, least: u64) -> Option<u64> {
+    let slack = 6.0 / b.zoom
+    let i = b.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        if touches(b.shapes[i], p, slack) >= least { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds shape `i`, and its group, to what is picked.
+priv fn pick(mut b: Board, i: u64) {
+    let group = b.shapes[i].group
+    for j in 0..b.shapes.len() {
+        if j == i || (group != 0u32 && b.shapes[j].group == group) { b.shapes[j].on = true }
+    }
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+priv fn unpick(mut b: Board) {
+    if b.shapes.len() == 0u64 || picked_count(b) == 0u64 { return }
+    touch_picked(mut b)
+    touch_bars(mut b)
+    for i in 0..b.shapes.len() { b.shapes[i].on = false }
+    touch_bars(mut b)
+}
+
+priv fn pick_all(mut b: Board) {
+    choose(mut b, .Select)
+    for i in 0..b.shapes.len() { b.shapes[i].on = true }
+    b.touch_all()
+}
+
+priv fn picked_count(b: Board) -> u64 {
+    let n = 0u64
+    for i in 0..b.shapes.len() { if b.shapes[i].on { n += 1u64 } }
+    n
+}
+
+priv fn only_picked(b: Board) -> Option<u64> {
+    if picked_count(b) != 1u64 { return .None }
+    for i in 0..b.shapes.len() { if b.shapes[i].on { return .Some(i) } }
+    .None
+}
+
+/// The box around everything picked, on the board.
+priv fn picked_box(b: Board) -> Area {
+    let box = Area {}
+    let first = true
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        if !s.on { continue }
+        let a = if s.kind.inked() || s.kind.straight() { s.bounds } else { Area { x0: s.a.x, y0: s.a.y, x1: s.z.x, y1: s.z.y } }
+        box = if first { a } else { Area { x0: low(box.x0, a.x0), y0: low(box.y0, a.y0), x1: high(box.x1, a.x1), y1: high(box.y1, a.y1) } }
+        first = false
+    }
+    box
+}
+
+/// Whether `p` is within a box around several picked shapes, or within a single picked shape.
+priv fn inside_picked(b: Board, p: Pt) -> bool { inside(picked_box(b), p) }
+
+/// The box drawn around the picked shapes, in pixels.
+priv fn picked_frame(b: Board) -> Area { grown(screen_area(b, picked_box(b)), 6.0 * b.k) }
+
+/// The three handles of a line, in pixels: its ends, and its middle, which bends it.
+priv fn line_handles(b: Board, s: Shape) -> [Pt; 3] {
+    let c = elbow(s.a, s.z, s.bow)
+    [to_screen(b, s.a), to_screen(b, s.z), to_screen(b, between(between(s.a, c, 0.5), between(c, s.z, 0.5), 0.5))]
+}
+
+/// What a drag starting at the pixel `p` would do to the picked shapes, or `.None`.
+priv fn handle_at(b: Board, p: Pt) -> Drag {
+    let n = picked_count(b)
+    if n == 0u64 || b.editing != 0u32 { return .None }
+    let near = 9.0 * b.k
+    if only_picked(b) is .Some(i) && b.shapes[i].kind.straight() {
+        let at = line_handles(b, b.shapes[i])
+        for j in 0..3u64 { if apart(at[j], p) <= near { return Drag.End { which: j.to_u32() } } }
+        return .None
+    }
+    let f = picked_frame(b)
+    if !inside(grown(f, near), p) { return .None }
+    let edges = 0u32
+    if (p.x - f.x0).abs() <= near { edges += 1u32 } else if (p.x - f.x1).abs() <= near { edges += 2u32 }
+    if (p.y - f.y0).abs() <= near { edges += 4u32 } else if (p.y - f.y1).abs() <= near { edges += 8u32 }
+    let corner = edges == 5u32 || edges == 6u32 || edges == 9u32 || edges == 10u32
+    // Sides are thinner targets, and text only scales from its corners.
+    if !corner {
+        let thin = 4.0 * b.k
+        let on_side = (p.x - f.x0).abs() <= thin || (p.x - f.x1).abs() <= thin || (p.y - f.y0).abs() <= thin || (p.y - f.y1).abs() <= thin
+        if edges == 0u32 || !on_side { return .None }
+        if only_picked(b) is .Some(i) && b.shapes[i].kind == .Text { return .None }
+    }
+    Drag.Size { edges }
+}
+
+priv fn pick_down(mut b: Board, p: Pt, at: Pt) {
+    let handle = handle_at(b, p)
+    if handle != .None && !b.shift {
+        b.drag = handle
+        b.frame = picked_box(b)
+        hold(mut b)
+        return
+    }
+    if shape_at(b, at, 2u64) is .Some(i) {
+        if b.shift && b.shapes[i].on {
+            touch_picked(mut b)
+            let group = b.shapes[i].group
+            for j in 0..b.shapes.len() {
+                if j == i || (group != 0u32 && b.shapes[j].group == group) { b.shapes[j].on = false }
+            }
+            touch_bars(mut b)
+            return
+        }
+        if !b.shapes[i].on {
+            if !b.shift { unpick(mut b) }
+            pick(mut b, i)
+        }
+    } else if !inside_picked(b, at) || b.shift {
+        if !b.shift { unpick(mut b) }
+        b.drag = .Lasso
+        return
+    }
+    // Alt leaves a copy behind.
+    if b.alt { stamp(mut b, 0.0, 0.0) }
+    b.drag = .Move
+    hold(mut b)
+}
+
+priv fn lasso(b: Board) -> Area { Area { x0: low(b.from.x, b.last.x), y0: low(b.from.y, b.last.y), x1: high(b.from.x, b.last.x), y1: high(b.from.y, b.last.y) } }
+
+priv fn touch_lasso(mut b: Board) {
+    let area = grown(screen_area(b, lasso(b)), 4.0)
+    touch(mut b, area)
+}
+
+/// Picks everything wholly inside the lasso, and lines or ink it merely crosses.
+priv fn lasso_to(mut b: Board, at: Pt) {
+    touch_lasso(mut b)
+    b.last = at
+    touch_lasso(mut b)
+    touch_picked(mut b)
+    touch_bars(mut b)
+    let l = lasso(b)
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        let within = s.bounds.x0 >= l.x0 && s.bounds.x1 <= l.x1 && s.bounds.y0 >= l.y0 && s.bounds.y1 <= l.y1
+        if !within && !s.kind.closed() && s.kind != .Text && s.bounds.x1 > l.x0 && s.bounds.x0 < l.x1 && s.bounds.y1 > l.y0 && s.bounds.y0 < l.y1 {
+            for j in 0..s.path.len() {
+                if inside(l, Pt { x: s.path[j].x, y: s.path[j].y }) {
+                    within = true
+                    break
+                }
+            }
+        }
+        if within != s.on && (within || !b.shift) { b.shapes[i].on = within }
+    }
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+// ---- Moving and resizing ----
+
+priv fn move_to(mut b: Board, at: Pt) {
+    let d = Pt { x: at.x - b.from.x, y: at.y - b.from.y }
+    // Shift keeps to the longer direction.
+    if b.shift { if d.x.abs() > d.y.abs() { d.y = 0.0 } else { d.x = 0.0 } }
+    let by = Pt { x: d.x - b.slid.x, y: d.y - b.slid.y }
+    b.slid = d
+    shove(mut b, by.x, by.y)
+}
+
+/// Moves everything picked, taking arrows along.
+priv fn shove(mut b: Board, dx: f32, dy: f32) {
+    touch_picked(mut b)
+    for i in 0..b.shapes.len() {
+        if !b.shapes[i].on { continue }
+        touch_at(mut b, i)
+        slide(mut b.shapes[i], dx, dy)
+        touch_at(mut b, i)
+        // An arrow pulled off a shape that stays behind lets go of it.
+        if b.shapes[i].kind == .Arrow {
+            if b.shapes[i].from.id != 0u32 && !is_picked(b, b.shapes[i].from.id) { b.shapes[i].from = Bind {} }
+            if b.shapes[i].to.id != 0u32 && !is_picked(b, b.shapes[i].to.id) { b.shapes[i].to = Bind {} }
+        }
+    }
+    follow(mut b)
+    touch_picked(mut b)
+}
+
+priv fn nudge(mut b: Board, dx: f32, dy: f32) {
+    if picked_count(b) == 0u64 { return }
+    hold(mut b)
+    shove(mut b, dx, dy)
+    settle_changes(mut b)
+}
+
+/// Drags `edges` (1 left, 2 right, 4 top, 8 bottom) of the picked shapes' box.
+priv fn size_to(mut b: Board, edges: u32, at: Pt) {
+    let f = b.frame
+    let w = high(f.x1 - f.x0, 0.01)
+    let h = high(f.y1 - f.y0, 0.01)
+    let dx = at.x - b.from.x
+    let dy = at.y - b.from.y
+    let least = 6.0 / b.zoom
+    let sx = (if (edges & 1u32) != 0u32 { high(w - dx, least) } else if (edges & 2u32) != 0u32 { high(w + dx, least) } else { w }) / w
+    let sy = (if (edges & 4u32) != 0u32 { high(h - dy, least) } else if (edges & 8u32) != 0u32 { high(h + dy, least) } else { h }) / h
+    let corner = (edges & 3u32) != 0u32 && (edges & 12u32) != 0u32
+    let has_text = false
+    for i in 0..b.before.len() { if b.before[i].shape.on && b.before[i].shape.kind == .Text { has_text = true } }
+    // Letters cannot be stretched, so text keeps its proportions.
+    if corner && (b.shift || has_text) {
+        let s = if (sx - 1.0).abs() > (sy - 1.0).abs() { sx } else { sy }
+        sx = s
+        sy = s
+    }
+    // The opposite edge stays put.
+    let ox = if (edges & 1u32) != 0u32 { f.x1 } else { f.x0 }
+    let oy = if (edges & 4u32) != 0u32 { f.y1 } else { f.y0 }
+    touch_picked(mut b)
+    for n in 0..b.before.len() {
+        let i = b.before[n].at
+        if !b.before[n].shape.on { continue }
+        touch_at(mut b, i)
+        let was = b.before[n].shape
+        b.shapes[i].a = Pt { x: ox + (was.a.x - ox) * sx, y: oy + (was.a.y - oy) * sy }
+        b.shapes[i].z = Pt { x: ox + (was.z.x - ox) * sx, y: oy + (was.z.y - oy) * sy }
+        for j in 0..was.pts.len() { b.shapes[i].pts[j] = Pt { x: ox + (was.pts[j].x - ox) * sx, y: oy + (was.pts[j].y - oy) * sy } }
+        if was.kind == .Text { b.shapes[i].font = limit(was.font * (if corner { sx } else { 1.0 }), 4.0, 2000.0) }
+        build(mut b.shapes[i], b.glyphs)
+        touch_at(mut b, i)
+    }
+    follow(mut b)
+    touch_picked(mut b)
+}
+
+/// Drags one end of the picked line (0 or 1), or its middle (2).
+priv fn end_to(mut b: Board, which: u32, at: Pt) {
+    let .Some(i) = only_picked(b) else { return }
+    touch_at(mut b, i)
+    if which == 2u32 {
+        let a = b.shapes[i].a
+        let z = b.shapes[i].z
+        let len = high(apart(a, z), 1.0)
+        let mid = between(a, z, 0.5)
+        let off = ((z.x - a.x) * (at.y - mid.y) - (z.y - a.y) * (at.x - mid.x)) / len
+        // Nearly straight becomes exactly straight.
+        b.shapes[i].bow = if off.abs() * scale(b) < 5.0 * b.k { 0.0 } else { limit(off / len, -1.5, 1.5) }
+    } else {
+        let other = if which == 0u32 { b.shapes[i].z } else { b.shapes[i].a }
+        let p = if b.shift { squared(other, at) } else { at }
+        let bind = Bind {}
+        if b.shapes[i].kind == .Arrow {
+            bind = bind_at(b, p, if which == 0u32 { b.shapes[i].to.id } else { b.shapes[i].from.id })
+            if bind.id != b.target {
+                touch_target(mut b)
+                b.target = bind.id
+                touch_target(mut b)
+            }
+        }
+        if which == 0u32 {
+            b.shapes[i].a = p
+            b.shapes[i].from = bind
+        } else {
+            b.shapes[i].z = p
+            b.shapes[i].to = bind
+        }
+    }
+    if b.shapes[i].kind == .Arrow {
+        let ends = settled(b, b.shapes[i])
+        b.shapes[i].a = ends.0
+        b.shapes[i].z = ends.1
+    }
+    build(mut b.shapes[i], b.glyphs)
+    touch_at(mut b, i)
+}
+
+// ---- Erasing, copying and stacking ----
+
+priv fn erase_at(mut b: Board, p: Pt) {
+    let slack = 7.0 / b.zoom
+    for i in 0..b.shapes.len() {
+        if !b.shapes[i].fading && touches(b.shapes[i], p, slack) == 2u64 {
+            b.shapes[i].fading = true
+            touch_at(mut b, i)
+        }
+    }
+}
+
+/// Removes every fading shape, as one step.
+priv fn erase_marked(mut b: Board) {
+    let changes: Vec<Change> = []
+    let i = b.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !b.shapes[i].fading { continue }
+        touch_at(mut b, i)
+        let s = (try b.shapes.remove(i)).ok() ?? Shape {}
+        s.fading = false
+        changes.push(Change { at: i, was: .Some(s), now: .None })
+    }
+    if changes.len() == 0u64 { return }
+    record(mut b, changes)
+    touch_bars(mut b)
+    if b.shapes.len() == 0u64 { b.touch_all() }
+}
+
+pub fn Board.erase_picked(mut b: Board) {
+    if picked_count(b) == 0u64 { return }
+    touch_picked(mut b)
+    touch_bars(mut b)
+    for i in 0..b.shapes.len() { if b.shapes[i].on { b.shapes[i].fading = true } }
+    erase_marked(mut b)
+}
+
+/// Copies what is picked. Returns whether there was anything to copy.
+pub fn Board.copy_picked(mut b: Board) -> bool {
+    if picked_count(b) == 0u64 { return false }
+    b.copied.clear()
+    for i in 0..b.shapes.len() { if b.shapes[i].on { b.copied.push(b.shapes[i].clone()) } }
+    b.pastes = 0u32
+    true
+}
+
+/// Adds the copied shapes to the board, a little further along each time.
+pub fn Board.paste(mut b: Board) {
+    if b.copied.len() == 0u64 || b.drag != .None { return }
+    choose(mut b, .Select)
+    b.pastes += 1u32
+    let by = 18.0 * b.pastes.to_f32()
+    place_copies(mut b, by, by)
+}
+
+priv fn duplicate(mut b: Board) { stamp(mut b, 18.0, 18.0) }
+
+/// Copies what is picked straight onto the board, leaving the clipboard alone.
+priv fn stamp(mut b: Board, dx: f32, dy: f32) {
+    let kept = std.mem.replace(mut b.copied, [])
+    let pastes = b.pastes
+    if b.copy_picked() { place_copies(mut b, dx, dy) }
+    b.copied = kept
+    b.pastes = pastes
+}
+
+priv fn place_copies(mut b: Board, dx: f32, dy: f32) {
+    unpick(mut b)
+    let first = b.shapes.len()
+    let old: Vec<u32> = []
+    let new: Vec<u32> = []
+    for i in 0..b.copied.len() {
+        old.push(b.copied[i].id)
+        new.push(new_id(mut b))
+    }
+    let groups = b.next_id
+    let changes: Vec<Change> = []
+    for i in 0..b.copied.len() {
+        let s = b.copied[i].clone()
+        s.id = new[i]
+        s.on = true
+        s.fading = false
+        // Copied groups stay groups of their own, and copied arrows stick to the copied shapes.
+        if s.group != 0u32 {
+            s.group = groups + s.group
+            if s.group >= b.next_id { b.next_id = s.group + 1u32 }
+        }
+        s.from = renamed(s.from, old, new)
+        s.to = renamed(s.to, old, new)
+        slide(mut s, dx, dy)
+        changes.push(Change { at: first + i, was: .None, now: .Some(s.clone()) })
+        b.shapes.push(s)
+        touch_at(mut b, first + i)
+    }
+    record(mut b, changes)
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+priv fn renamed(bind: Bind, old: Vec<u32>, new: Vec<u32>) -> Bind {
+    for i in 0..old.len() { if bind.id != 0u32 && old[i] == bind.id { return Bind { id: new[i], ..bind } } }
+    Bind {}
+}
+
+/// Moves what is picked in front of or behind everything else.
+priv fn restack(mut b: Board, front: bool) {
+    if picked_count(b) == 0u64 { return }
+    let changes: Vec<Change> = []
+    let moved: Vec<Shape> = []
+    let i = b.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !b.shapes[i].on { continue }
+        let s = (try b.shapes.remove(i)).ok() ?? Shape {}
+        changes.push(Change { at: i, was: .Some(s.clone()), now: .None })
+        moved.push(s)
+    }
+    // `moved` holds the topmost first.
+    if front { moved.reverse() }
+    for s in move moved {
+        let at = if front { b.shapes.len() } else { 0u64 }
+        changes.push(Change { at, was: .None, now: .Some(s.clone()) })
+        let _ = try b.shapes.insert(at, s)
+        touch_at(mut b, at)
+    }
+    record(mut b, changes)
+    touch_bars(mut b)
+}
+
+priv fn make_group(mut b: Board) {
+    if picked_count(b) < 2u64 { return }
+    hold(mut b)
+    let id = new_id(mut b)
+    for i in 0..b.shapes.len() { if b.shapes[i].on { b.shapes[i].group = id } }
+    settle_changes(mut b)
+}
+
+priv fn ungroup(mut b: Board) {
+    if picked_count(b) == 0u64 { return }
+    hold(mut b)
+    for i in 0..b.shapes.len() { if b.shapes[i].on { b.shapes[i].group = 0u32 } }
+    settle_changes(mut b)
+}
+
+/// Applies the part of `style` named by `what` (0 colour, 1 fill, 2 size, 3 line) to what is
+/// picked and to whatever is drawn next.
+priv fn restyle(mut b: Board, what: u64, value: u32) {
+    b.style = styled(b.style, what, value)
+    b.edits += 1u64
+    if b.editing != 0u32 {
+        if find(b, b.editing) is .Some(i) {
+            b.shapes[i].style = styled(b.shapes[i].style, what, value)
+            if what == 2u64 { b.shapes[i].font = font_for(value) }
+            remake(mut b, i)
+        }
+    } else if picked_count(b) > 0u64 {
+        hold(mut b)
+        for i in 0..b.shapes.len() {
+            if !b.shapes[i].on { continue }
+            let kind = b.shapes[i].kind
+            if (what == 1u64 && !kind.closed()) || (what == 3u64 && (kind.inked() || kind == .Text)) { continue }
+            b.shapes[i].style = styled(b.shapes[i].style, what, value)
+            if what == 2u64 && (kind == .Text || b.shapes[i].text.len() > 0u64) { b.shapes[i].font = font_for(value) }
+            remake(mut b, i)
+        }
+        follow(mut b)
+        settle_changes(mut b)
+    }
+    touch_bars(mut b)
+}
+
+priv fn styled(s: Style, what: u64, value: u32) -> Style {
+    match what { 0 => Style { color: value, ..s }, 1 => Style { fill: value, ..s }, 2 => Style { size: value, ..s }, _ => Style { line: value, ..s } }
+}
+
+priv fn font_for(size: u32) -> f32 { match size { 0 => 19.0, 1 => 26.0, _ => 42.0 } }
+
+// ---- Text ----
+
+/// Edits the text at `at`, labels the closed shape there, or starts new text.
+priv fn write_at(mut b: Board, at: Pt) {
+    let i = b.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        let kind = b.shapes[i].kind
+        if (kind == .Text || kind.closed()) && touches(b.shapes[i], at, 2.0) > 0u64 {
+            edit_text(mut b, i)
+            return
+        }
+    }
+    unpick(mut b)
+    if b.shapes.len() == 0u64 { b.touch_all() }
+    let font = font_for(b.style.size)
+    let a = Pt { x: at.x, y: at.y - font * LINE_HEIGHT * 0.5 }
+    let s = Shape { id: new_id(mut b), kind: .Text, style: Style { fill: 0, line: 0, ..b.style }, a, z: a, font }
+    build(mut s, b.glyphs)
+    b.editing = s.id
+    b.shapes.push(s)
+    b.fresh = true
+    b.caret = 0u64
+    b.anchor = 0u64
+    let last = b.shapes.len() - 1u64
+    touch_at(mut b, last)
+    touch_bars(mut b)
+    b.tool = .Select
+    touch_bars(mut b)
+}
+
+/// Starts editing the text of shape `i`, with all of it selected.
+priv fn edit_text(mut b: Board, i: u64) {
+    if !(b.shapes[i].kind == .Text || b.shapes[i].kind.closed()) { return }
+    unpick(mut b)
+    b.before.clear()
+    b.before.push(Was { at: i, shape: b.shapes[i].clone() })
+    if b.shapes[i].kind.closed() && b.shapes[i].text.len() == 0u64 { b.shapes[i].font = font_for(b.style.size) * 0.85 }
+    build(mut b.shapes[i], b.glyphs)
+    b.editing = b.shapes[i].id
+    b.fresh = false
+    b.anchor = 0u64
+    b.caret = b.shapes[i].text.len()
+    touch_bars(mut b)
+    b.tool = .Select
+    touch_at(mut b, i)
+    touch_bars(mut b)
+}
+
+priv fn stop_typing(mut b: Board) {
+    let .Some(i) = find(b, b.editing) else { return }
+    b.editing = 0u32
+    touch_at(mut b, i)
+    touch_bars(mut b)
+    let blank = b.shapes[i].text.len() == 0u64
+    if b.shapes[i].kind == .Text && blank {
+        let _ = try b.shapes.remove(i)
+        if !b.fresh && b.before.len() == 1u64 {
+            let before = std.mem.replace(mut b.before, [])
+            for w in move before { record(mut b, [Change { at: i, was: .Some(w.shape), now: .None }].to_vec()) }
+        }
+        if b.shapes.len() == 0u64 { b.touch_all() }
+        return
+    }
+    if b.fresh {
+        record(mut b, [Change { at: i, was: .None, now: .Some(b.shapes[i].clone()) }].to_vec())
+    } else {
+        settle_changes(mut b)
+    }
+    b.shapes[i].on = true
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+/// Whether typed characters go into the board.
+pub fn Board.typing(b: Board) -> bool { b.editing != 0u32 }
+
+/// Types `codes` over the selected characters. Their glyphs must be in `glyphs` already.
+pub fn Board.type_text(mut b: Board, codes: [u32]) {
+    let .Some(i) = find(b, b.editing) else { return }
+    touch_at(mut b, i)
+    let from = std.num.min(b.caret, b.anchor)
+    let to = std.num.max(b.caret, b.anchor)
+    let text: Vec<u32> = []
+    for j in 0..from { text.push(b.shapes[i].text[j]) }
+    for j in 0..codes.len() { text.push(codes[j]) }
+    b.caret = text.len()
+    b.anchor = b.caret
+    for j in to..b.shapes[i].text.len() { text.push(b.shapes[i].text[j]) }
+    b.shapes[i].text = text
+    remake(mut b, i)
+    follow(mut b)
+    b.edits += 1u64
+}
+
+/// The selected characters of the text being edited.
+pub fn Board.selected_text(b: Board) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if find(b, b.editing) is .Some(i) {
+        for j in std.num.min(b.caret, b.anchor)..std.num.max(b.caret, b.anchor) { out.push(b.shapes[i].text[j]) }
+    }
+    out
+}
+
+/// Adds `codes` as a new piece of text in the middle of the window.
+pub fn Board.paste_text(mut b: Board, codes: [u32]) {
+    if codes.len() == 0u64 || b.drag != .None { return }
+    choose(mut b, .Select)
+    unpick(mut b)
+    let font = font_for(b.style.size)
+    let s = Shape { id: new_id(mut b), kind: .Text, style: Style { fill: 0, line: 0, ..b.style }, font }
+    for i in 0..codes.len() { s.text.push(codes[i]) }
+    build(mut s, b.glyphs)
+    let to = b.to_board(Pt { x: b.w * 0.5, y: b.h * 0.5 })
+    slide(mut s, to.x - s.z.x * 0.5, to.y - s.z.y * 0.5)
+    s.on = true
+    let at = b.shapes.len()
+    record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
+    b.shapes.push(s)
+    if at == 0u64 { b.touch_all() }
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+/// The character boundary of shape `i` nearest to `p`.
+priv fn nearest_letter(b: Board, i: u64, p: Pt) -> u64 {
+    let s = b.shapes[i]
+    let best = 0u64
+    let least: f32 = 1.0e18
+    for j in 0..s.letters.len() {
+        let l = s.letters[j]
+        // The line matters far more than the column.
+        let d = (l.y - s.font * 0.3 - p.y).abs() * 1000.0 + (l.x - p.x).abs()
+        if d < least {
+            least = d
+            best = j
+        }
+    }
+    best
+}
+
+/// Handles a key while text is being edited. Returns false for keys that keep their usual job.
+priv fn typing_key(mut b: Board, code: u64, ctrl: bool, shift: bool) -> bool {
+    let .Some(i) = find(b, b.editing) else { return false }
+    let n = b.shapes[i].text.len()
+    let from = std.num.min(b.caret, b.anchor)
+    let to = std.num.max(b.caret, b.anchor)
+    let go = b.caret
+    // One line up or down, keeping the column.
+    let line = LINE_HEIGHT * b.shapes[i].font
+    match code {
+        0x25 => {
+            if ctrl { go = word_edge(b.shapes[i].text, b.caret, false) } else if from != to && !shift { go = from } else if go > 0u64 { go -= 1u64 }
+        }
+        0x27 => {
+            if ctrl { go = word_edge(b.shapes[i].text, b.caret, true) } else if from != to && !shift { go = to } else if go < n { go += 1u64 }
+        }
+        0x26 => go = beside(b, i, 0.0, -line)
+        0x28 => go = beside(b, i, 0.0, line)
+        0x24 => go = if ctrl { 0u64 } else { beside(b, i, -1.0e6, 0.0) }
+        0x23 => go = if ctrl { n } else { beside(b, i, 1.0e6, 0.0) }
+        0x08 => {
+            if from == to { b.anchor = if ctrl { word_edge(b.shapes[i].text, from, false) } else if from > 0u64 { from - 1u64 } else { 0u64 } }
+            if b.anchor != b.caret { b.type_text([]) }
+            return true
+        }
+        0x2E => {
+            if from == to { b.anchor = if ctrl { word_edge(b.shapes[i].text, from, true) } else if from < n { from + 1u64 } else { n } }
+            if b.anchor != b.caret { b.type_text([]) }
+            return true
+        }
+        0x0D => {
+            if ctrl { stop_typing(mut b) } else { b.type_text([10u32]) }
+            return true
+        }
+        0x41 => {
+            if ctrl {
+                b.anchor = 0u64
+                b.caret = n
+                touch_at(mut b, i)
+            }
+            return true
+        }
+        _ => { return !ctrl }
+    }
+    b.caret = go
+    if !shift { b.anchor = go }
+    touch_at(mut b, i)
+    true
+}
+
+priv fn beside(b: Board, i: u64, dx: f32, dy: f32) -> u64 {
+    let s = b.shapes[i]
+    let l = s.letters[b.caret]
+    nearest_letter(b, i, Pt { x: l.x + dx, y: l.y - s.font * 0.3 + dy })
+}
+
+priv fn word_edge(text: Vec<u32>, from: u64, ahead: bool) -> u64 {
+    let i = from
+    if ahead {
+        while i < text.len() && text[i] > 32u32 { i += 1u64 }
+        while i < text.len() && text[i] <= 32u32 { i += 1u64 }
+        return i
+    }
+    while i > 0u64 && text[i - 1u64] <= 32u32 { i -= 1u64 }
+    while i > 0u64 && text[i - 1u64] > 32u32 { i -= 1u64 }
+    i
+}

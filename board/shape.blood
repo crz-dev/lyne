@@ -1,0 +1,182 @@
+/// What can be on a board, and how it is styled.
+namespace board
+
+/// A point on the board, or on the screen in pixels.
+@derive(Copy)
+pub struct Pt { x: f32 = 0.0, y: f32 = 0.0 }
+
+/// An area; empty while `x1 <= x0`.
+@derive(Copy)
+pub struct Area { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
+
+/// Their order is their number in save files: only add to the end.
+@derive(Copy, Eq, Show)
+pub enum Kind { Pen, Marker, Rect, Ellipse, Diamond, Triangle, Hexagon, Star, Cloud, Cylinder, Bubble, Line, Arrow, Text }
+
+priv const KINDS: [Kind; 14] = [Kind.Pen, Kind.Marker, Kind.Rect, Kind.Ellipse, Kind.Diamond, Kind.Triangle, Kind.Hexagon, Kind.Star, Kind.Cloud, Kind.Cylinder, Kind.Bubble, Kind.Line, Kind.Arrow, Kind.Text]
+
+priv fn number(k: Kind) -> u64 {
+    for i in 0..14u64 { if KINDS[i] == k { return i } }
+    0u64
+}
+
+/// Shapes that surround an area, so they can be filled, labelled and pointed at by arrows.
+pub fn Kind.closed(k: Kind) -> bool {
+    match k { .Pen => false, .Marker => false, .Line => false, .Arrow => false, .Text => false, _ => true }
+}
+
+pub fn Kind.straight(k: Kind) -> bool { k == .Line || k == .Arrow }
+pub fn Kind.inked(k: Kind) -> bool { k == .Pen || k == .Marker }
+
+/// `color` picks from the palette. `fill`: 0 none, 1 hatched, 2 solid. `size`: 0 to 2.
+/// `line`: 0 drawn by hand, 1 clean, 2 dashed.
+@derive(Copy, Eq, Show)
+pub struct Style { color: u32 = 0, fill: u32 = 0, size: u32 = 1, line: u32 = 0 }
+
+/// The end of an arrow that follows shape `id`, aiming at (`u`, `v`) of its half width and height
+/// from its middle. An `id` of 0 is a loose end.
+@derive(Copy, Eq, Show)
+pub struct Bind { id: u32 = 0, u: f32 = 0.0, v: f32 = 0.0 }
+
+/// A point of a finished stroke, with its radius. `lift` starts a new line instead of joining on.
+@derive(Copy)
+pub struct Node { x: f32, y: f32, r: f32, lift: bool = false }
+
+/// Where a character goes: the left end of its baseline.
+@derive(Copy)
+pub struct Letter { code: u32, x: f32, y: f32 }
+
+pub struct Shape {
+    id: u32 = 0
+    /// Shapes with the same number other than 0 are picked together.
+    group: u32 = 0
+    kind: Kind = .Pen
+    style: Style = Style {}
+    /// Decides every wobble of the hand-drawn line.
+    seed: u32 = 1
+    /// Opposite corners, `a` at the top left; for lines and arrows, their two ends.
+    a: Pt = Pt {}
+    z: Pt = Pt {}
+    /// How far a line's middle is pushed sideways, as a share of its length.
+    bow: f32 = 0.0
+    /// The smoothed path of a pen, and how hard it pressed (0 to 1) at each point.
+    pts: Vec<Pt> = []
+    press: Vec<f32> = []
+    /// Unicode characters.
+    text: Vec<u32> = []
+    font: f32 = 26.0
+    from: Bind = Bind {}
+    to: Bind = Bind {}
+    /// Picked for editing, and about to be erased. Neither is saved.
+    on: bool = false
+    fading: bool = false
+    /// Everything below is worked out from the above by `build`.
+    bounds: Area = Area {}
+    path: Vec<Node> = []
+    hatch: Vec<Node> = []
+    area: Vec<Pt> = []
+    /// One for each character, and one more for the end of the text.
+    letters: Vec<Letter> = []
+}
+
+/// The outline of a character for a font size of 1, with its baseline at y = 0. `ends` holds where
+/// each closed line in `pts` stops.
+pub struct Glyph { wide: f32 = 0.0, pts: Vec<Pt> = [], ends: Vec<u32> = [] }
+
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn limit(v: f32, lo: f32, hi: f32) -> f32 { high(lo, low(hi, v)) }
+priv fn apart(p: Pt, q: Pt) -> f32 { ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).sqrt() }
+priv fn between(p: Pt, q: Pt, t: f32) -> Pt { Pt { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t } }
+priv fn inside(a: Area, p: Pt) -> bool { p.x >= a.x0 && p.x < a.x1 && p.y >= a.y0 && p.y < a.y1 }
+priv fn grown(a: Area, by: f32) -> Area { Area { x0: a.x0 - by, y0: a.y0 - by, x1: a.x1 + by, y1: a.y1 + by } }
+priv fn joined(a: Area, b: Area) -> Area {
+    if a.x1 <= a.x0 { return b }
+    if b.x1 <= b.x0 { return a }
+    Area { x0: low(a.x0, b.x0), y0: low(a.y0, b.y0), x1: high(a.x1, b.x1), y1: high(a.y1, b.y1) }
+}
+priv fn around(p: Pt, r: f32) -> Area { Area { x0: p.x - r, y0: p.y - r, x1: p.x + r, y1: p.y + r } }
+
+/// The radius of the line `s` is drawn with, in board units.
+priv fn thickness(kind: Kind, size: u32) -> f32 {
+    let i = std.num.min(size, 2u32)
+    match kind {
+        .Marker => match i { 0 => 6.0, 1 => 10.0, _ => 17.0 }
+        .Pen => match i { 0 => 1.15, 1 => 2.0, _ => 4.0 }
+        _ => match i { 0 => 0.95, 1 => 1.55, _ => 2.9 }
+    }
+}
+
+/// Moves a shape without redrawing its lines from scratch, so its wobble stays put.
+priv fn slide(mut s: Shape, dx: f32, dy: f32) {
+    s.a = Pt { x: s.a.x + dx, y: s.a.y + dy }
+    s.z = Pt { x: s.z.x + dx, y: s.z.y + dy }
+    for i in 0..s.pts.len() { s.pts[i] = Pt { x: s.pts[i].x + dx, y: s.pts[i].y + dy } }
+    for i in 0..s.area.len() { s.area[i] = Pt { x: s.area[i].x + dx, y: s.area[i].y + dy } }
+    for i in 0..s.path.len() { s.path[i].x += dx; s.path[i].y += dy }
+    for i in 0..s.hatch.len() { s.hatch[i].x += dx; s.hatch[i].y += dy }
+    for i in 0..s.letters.len() { s.letters[i].x += dx; s.letters[i].y += dy }
+    s.bounds = Area { x0: s.bounds.x0 + dx, y0: s.bounds.y0 + dy, x1: s.bounds.x1 + dx, y1: s.bounds.y1 + dy }
+}
+
+/// How squarely `p` is on the shape: 2 on something drawn, 1 only inside its outline, 0 off it.
+/// `slack` is how near counts as on.
+priv fn touches(s: Shape, p: Pt, slack: f32) -> u64 {
+    if !inside(grown(s.bounds, slack), p) { return 0u64 }
+    if s.kind == .Text { return 2u64 }
+    for i in 0..s.path.len() {
+        let n = s.path[i]
+        let m = if i == 0u64 || n.lift { n } else { s.path[i - 1u64] }
+        if off_line(p, m, n) <= n.r + slack { return 2u64 }
+    }
+    if !s.kind.closed() || !encloses(s.area, p) { return 0u64 }
+    if s.style.fill != 0u32 { return 2u64 }
+    for i in 0..s.letters.len() {
+        let l = s.letters[i]
+        if (l.x - p.x).abs() < s.font * 0.7 && (l.y - s.font * 0.3 - p.y).abs() < s.font * 0.7 { return 2u64 }
+    }
+    1u64
+}
+
+priv fn off_line(p: Pt, m: Node, n: Node) -> f32 {
+    let dx = n.x - m.x
+    let dy = n.y - m.y
+    let len2 = dx * dx + dy * dy
+    let t = if len2 > 0.0 { limit(((p.x - m.x) * dx + (p.y - m.y) * dy) / len2, 0.0, 1.0) } else { 0.0 }
+    apart(p, Pt { x: m.x + dx * t, y: m.y + dy * t })
+}
+
+priv fn encloses(area: Vec<Pt>, p: Pt) -> bool {
+    let n = area.len()
+    let odd = false
+    for i in 0..n {
+        let q = area[i]
+        let r = area[if i == 0u64 { n - 1u64 } else { i - 1u64 }]
+        if (q.y > p.y) != (r.y > p.y) && p.x < (r.x - q.x) * (p.y - q.y) / (r.y - q.y) + q.x { odd = !odd }
+    }
+    odd
+}
+
+/// Where the line from `far` to `near` first meets the outline, stopping `gap` short of it.
+/// `.None` if it never does.
+priv fn landing(area: Vec<Pt>, far: Pt, near: Pt, gap: f32) -> Option<Pt> {
+    let dx = near.x - far.x
+    let dy = near.y - far.y
+    let best: f32 = 2.0
+    let n = area.len()
+    for i in 0..n {
+        let q = area[i]
+        let r = area[if i == 0u64 { n - 1u64 } else { i - 1u64 }]
+        let ex = r.x - q.x
+        let ey = r.y - q.y
+        let cross = dx * ey - dy * ex
+        if cross == 0.0 { continue }
+        let t = ((q.x - far.x) * ey - (q.y - far.y) * ex) / cross
+        let u = ((q.x - far.x) * dy - (q.y - far.y) * dx) / cross
+        if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 && t < best { best = t }
+    }
+    if best > 1.0 { return .None }
+    let len = (dx * dx + dy * dy).sqrt()
+    if len <= 0.0 { return .None }
+    .Some(between(far, near, high(best - gap / len, 0.0)))
+}

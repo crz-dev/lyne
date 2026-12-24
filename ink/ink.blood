@@ -1,34 +1,36 @@
-/// Strokes to pixels. A frame is drawn in horizontal bands so bands can run on separate cores.
+/// Marks to pixels. A frame is drawn in horizontal bands so bands can run on separate cores.
+///
+/// Each mark first works out how much of every pixel it covers, and only then is mixed into the
+/// picture once. That is what keeps a pen line even where it bends or crosses itself.
 namespace ink
 
-/// A round-capped line, in pixels. `ink` is opaque: 0xFFRRGGBB.
-///
-/// Lines that join (see `join`) share out the pixels around the joint so none is blended twice,
-/// which would show as a bead: each stops at its own end when `next` is set, and the following
-/// one fills only the wedge ahead of the previous direction `px`, `py`.
+/// A line in pixels whose radius goes from `r0` to `r1`. In a filled mark it is an edge.
 @derive(Copy)
-pub struct Seg { x0: f32, y0: f32, x1: f32, y1: f32, r: f32, ink: u32, px: f32 = 0.0, py: f32 = 0.0, next: bool = false }
+pub struct Seg { x0: f32, y0: f32, r0: f32 = 0.0, x1: f32, y1: f32, r1: f32 = 0.0 }
 
-/// Joins each line from index `from` on to the one before it, where they meet end to start.
-pub fn join(mut segs: Vec<Seg>, from: u64) {
-    let n = segs.len()
-    if n < from + 2u64 { return }
-    for i in from..n {
-        // The first line may follow the last: a closed outline.
-        let j = if i == from { n - 1u64 } else { i - 1u64 }
-        let a = segs[j]
-        if a.x1 != segs[i].x0 || a.y1 != segs[i].y0 { continue }
-        let dx = a.x1 - a.x0
-        let dy = a.y1 - a.y0
-        let len = (dx * dx + dy * dy).sqrt()
-        if len <= 0.0 { continue }
-        segs[i].px = dx / len
-        segs[i].py = dy / len
-        segs[j].next = true
-    }
-}
+/// Lines `from..to` of the scene, drawn as one stroke or, with `fill`, as the area they enclose.
+/// Nothing is drawn outside its bounds.
+@derive(Copy)
+pub struct Mark { from: u64, to: u64, ink: u32, alpha: f32 = 1.0, fill: bool = false, x0: f32, y0: f32, x1: f32, y1: f32 }
+
+/// A rounded rectangle. `soft` is the width of its edge in pixels: 1 is crisp, more is a shadow.
+@derive(Copy)
+pub struct Panel { x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, soft: f32 = 1.0, alpha: f32 = 1.0, ink: u32 }
+
+/// Square dots every `step` pixels, starting from (`x`, `y`). None while `step` is 0.
+@derive(Copy)
+pub struct Dots { x: f32 = 0.0, y: f32 = 0.0, step: f32 = 0.0, size: u64 = 1, ink: u32 = 0 }
+
+/// Everything on screen, back to front: `dots`, `under`, `panels`, `over`.
+pub struct Scene { paper: u32 = 0xFF000000, dots: Dots = Dots {}, segs: Vec<Seg> = [], under: Vec<Mark> = [], panels: Vec<Panel> = [], over: Vec<Mark> = [] }
+
+/// A block of pixels: columns `x0..x1`, rows `y0..y1`.
+@derive(Copy, Eq, Show)
+pub struct Block { x0: u64, y0: u64, x1: u64, y1: u64 }
 
 priv fn clamp01(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 
 /// Mixes one 0xAARRGGBB pixel toward `over` by `a` in 0..=256.
 pub fn mix(under: u32, over: u32, a: u32) -> u32 {
@@ -45,58 +47,31 @@ priv fn px(v: f32, limit: u64) -> u64 {
     v.to_u64()
 }
 
-/// A rounded rectangle. `soft` is the width of its edge in pixels: 1 is crisp, more is a shadow.
-@derive(Copy)
-pub struct Panel { x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, soft: f32 = 1.0, alpha: f32 = 1.0, ink: u32 }
+/// Room past the right edge of each coverage row, so eight pixels can always be written at once.
+priv const SPARE: u64 = 16
 
-/// Text already turned into coverage, one byte per pixel.
-pub struct Label { x: f32 = 0.0, y: f32 = 0.0, w: u64 = 0, h: u64 = 0, mask: Vec<u8> = [], ink: u32 = 0 }
-
-/// Everything on screen, back to front: `under`, `panels`, `over`, then labels.
-pub struct Scene { under: Vec<Seg> = [], panels: Vec<Panel> = [], over: Vec<Seg> = [] }
-
-/// A block of pixels: columns `x0..x1`, rows `y0..y1`.
-@derive(Copy, Eq, Show)
-pub struct Block { x0: u64, y0: u64, x1: u64, y1: u64 }
-
-/// Draws `s` into `rows`, the part of a `w`-wide frame that starts at row `top`, touching only
-/// columns `cx0..cx1`.
-pub fn stroke(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, s: Seg) {
-    if w == 0u64 || cx1 > w { return }
-    let h = rows.len() / w
-    let reach = s.r + 1.0
-    let lo = if s.y0 < s.y1 { s.y0 } else { s.y1 }
-    let hi = if s.y0 < s.y1 { s.y1 } else { s.y0 }
-    let first = px(lo - reach, top + h)
-    let last = px(hi + reach + 1.0, top + h)
-    let from = if first > top { first } else { top }
+/// Raises the coverage of the pixels `s` touches in rows `from..to`, columns `cx0..cx1`.
+/// `cover` rows start at column `origin`. May also write up to seven columns further right.
+priv fn sweep(mut cover: [f32], stride: u64, top: u64, from: u64, to: u64, cx0: u64, cx1: u64, origin: u64, s: Seg) {
+    let reach = high(s.r0, s.r1) + 1.0
+    let y0 = px(low(s.y0, s.y1) - reach, to)
+    let first = if y0 > from { y0 } else { from }
+    let last = px(high(s.y0, s.y1) + reach + 1.0, to)
+    if first >= last { return }
     let dx = s.x1 - s.x0
     let dy = s.y1 - s.y0
     let len2 = dx * dx + dy * dy
-    let inv = if len2 > 0.0 { 1.0 / len2 } else { 0.0 }
     let flat = dy < 0.001 && dy > -0.001
-    // Pixels beyond the far end belong to the next line, when there is one.
-    let stop: f32 = if s.next { 1.0 } else { 1.0e30 }
     let zero = std.simd.f32x8.splat(0.0)
     let one = std.simd.f32x8.splat(1.0)
-    let steps = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
-    let over_rb = std.simd.u32x8.splat(s.ink & 0xFF00FFu32)
-    let over_g = std.simd.u32x8.splat((s.ink & 0x00FF00u32) >> 8u32)
-    let low = std.simd.u32x8.splat(0xFF00FFu32)
-    let mid = std.simd.u32x8.splat(0x00FF00u32)
-    let opaque = std.simd.u32x8.splat(0xFF000000u32)
-    let full = std.simd.u32x8.splat(256u32)
+    let steps = std.simd.f32x8.from_array([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5])
     let vdx = std.simd.f32x8.splat(dx)
     let vdy = std.simd.f32x8.splat(dy)
-    let vinv = std.simd.f32x8.splat(inv)
-    let vstop = std.simd.f32x8.splat(stop)
-    let vpx = std.simd.f32x8.splat(s.px)
+    let vinv = std.simd.f32x8.splat(if len2 > 0.0 { 1.0 / len2 } else { 0.0 })
     let vsx = std.simd.f32x8.splat(s.x0)
-    let vr = std.simd.f32x8.splat(s.r + 0.5)
-    let half = std.simd.f32x8.splat(0.5)
-    let back = std.simd.f32x8.splat(-0.01)
-    let to256 = std.simd.f32x8.splat(256.0)
-    for y in from..last {
+    let vr = std.simd.f32x8.splat(s.r0 + 0.5)
+    let vgrow = std.simd.f32x8.splat(s.r1 - s.r0)
+    for y in first..last {
         let cy = y.to_f32() + 0.5
         // Only the part of the line within reach of this row can touch it.
         let ta: f32 = 0.0
@@ -104,65 +79,147 @@ pub fn stroke(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, s: Seg) {
         if !flat {
             let p = clamp01((cy - reach - s.y0) / dy)
             let q = clamp01((cy + reach - s.y0) / dy)
-            ta = if p < q { p } else { q }
-            tb = if p < q { q } else { p }
+            ta = low(p, q)
+            tb = high(p, q)
         }
         let xa = s.x0 + dx * ta
         let xb = s.x0 + dx * tb
-        let left = px((if xa < xb { xa } else { xb }) - reach, w)
-        let right = px((if xa < xb { xb } else { xa }) + reach + 1.0, w)
+        let left = px(low(xa, xb) - reach, cx1)
+        let end = px(high(xa, xb) + reach + 1.0, cx1)
         let x = if left > cx0 { left } else { cx0 }
-        let end = if right < cx1 { right } else { cx1 }
-        let base = (y - top) * w
+        let base = (y - top) * stride
         let vy = cy - s.y0
-        let vydy = vy * dy
-        let row_dy = std.simd.f32x8.splat(vydy)
+        let row_dy = std.simd.f32x8.splat(vy * dy)
         let row_y = std.simd.f32x8.splat(vy)
-        let row_ahead = std.simd.f32x8.splat(vy * s.py)
-        // Eight pixels at a time, running past the end of short spans (those pixels get no ink),
-        // then one at a time beside the clip edge. Both use the same arithmetic in the same
-        // order, so redrawing part of a frame gives exactly the pixels a full redraw would.
-        while x < end && x + 8u64 <= cx1 {
-            let vx = (std.simd.f32x8.splat(x.to_f32()) + steps) + half - vsx
-            let along = (vx * vdx + row_dy) * vinv
-            let t = std.simd.f32x8.min(std.simd.f32x8.max(along, zero), one)
+        while x < end {
+            let vx = (std.simd.f32x8.splat(x.to_f32()) + steps) - vsx
+            let t = std.simd.f32x8.min(std.simd.f32x8.max((vx * vdx + row_dy) * vinv, zero), one)
             let ex = vx - vdx * t
             let ey = row_y - vdy * t
-            let dist = std.simd.f32x8.sqrt(ex * ex + ey * ey)
-            let all = std.simd.f32x8.min(std.simd.f32x8.max(vr - dist, zero), one)
-            let ahead = vx * vpx + row_ahead
-            let mine = (along < vstop) & ((along > zero) | (ahead >= back))
-            let cover = std.simd.f32x8.select(mine, all, zero)
-            if std.simd.boolx8.bitmask(cover > zero) != 0u32 {
-                let a = std.simd.f32x8.to_u32(cover * to256)
-                let b = full - a
-                let was = std.simd.u32x8.load_slice(rows, base + x)
-                let rb = (((was & low) * b + over_rb * a) >> 8u32) & low
-                let g = (((was & mid) >> 8u32) * b + over_g * a) & mid
-                std.simd.u32x8.store_slice(opaque | rb | g, mut rows, base + x)
-            }
+            let c = std.simd.f32x8.min((vr + vgrow * t) - std.simd.f32x8.sqrt(ex * ex + ey * ey), one)
+            let was = std.simd.f32x8.load_slice(cover, base + x - origin)
+            std.simd.f32x8.store_slice(std.simd.f32x8.max(was, c), mut cover, base + x - origin)
             x += 8u64
-        }
-        while x < end {
-            let vx = x.to_f32() + 0.5 - s.x0
-            let along = (vx * dx + vydy) * inv
-            if !(along < stop) || !(along > 0.0 || vx * s.px + vy * s.py >= -0.01) {
-                x += 1u64
-                continue
-            }
-            let t = clamp01(along)
-            let ex = vx - dx * t
-            let ey = vy - dy * t
-            let cover = clamp01(s.r + 0.5 - (ex * ex + ey * ey).sqrt())
-            if cover > 0.0 { rows[base + x] = mix(rows[base + x], s.ink, (cover * 256.0).to_u32()) }
-            x += 1u64
         }
     }
 }
 
-/// Draws a rounded rectangle under the same clipping rules as `stroke`.
-pub fn panel(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, p: Panel) {
-    if w == 0u64 || cx1 > w { return }
+/// Areas are summed as whole 1/4096ths of a pixel. Whole numbers add up the same in any order and
+/// from any starting column, so a partial redraw matches a full one exactly.
+priv const UNIT: f32 = 4096.0
+
+/// Adds the signed area to the right of the edge `s` to each row, to be summed from left to right.
+/// The edge is clamped to columns `lo..=hi`; what lands left of `cx0` is counted at `cx0`.
+priv fn edge(mut cover: [f32], stride: u64, top: u64, from: u64, to: u64, cx0: u64, cx1: u64, lo: f32, hi: f32, s: Seg) {
+    if s.y0 == s.y1 { return }
+    let up = s.y0 > s.y1
+    let ya = if up { s.y1 } else { s.y0 }
+    let yb = if up { s.y0 } else { s.y1 }
+    let xa = if up { s.x1 } else { s.x0 }
+    let slope = ((if up { s.x0 } else { s.x1 }) - xa) / (yb - ya)
+    let y0 = px(ya, to)
+    let first = if y0 > from { y0 } else { from }
+    let last = px(yb.ceil(), to)
+    for y in first..last {
+        let t0 = high(y.to_f32(), ya)
+        let t1 = low(y.to_f32() + 1.0, yb)
+        if t1 <= t0 { continue }
+        let d = (((if up { t0 - t1 } else { t1 - t0 }) * UNIT) + 0.5).floor()
+        let p = high(lo, low(hi, xa + slope * (t0 - ya)))
+        let q = high(lo, low(hi, xa + slope * (t1 - ya)))
+        let x0 = low(p, q)
+        let x1 = high(p, q)
+        let base = (y - top) * stride
+        let col = x0.floor()
+        // How much of the edge's area has been handed out so far, column by column.
+        let given: f32 = 0.0
+        while col < hi {
+            let inside: f32 = if x1 - x0 < 0.0001 { col + 1.0 - x0 } else {
+                // The mean width right of the edge, over the part of the row crossing this pixel.
+                let e0 = high(x0, col)
+                let e1 = low(x1, col + 1.0)
+                ((e0 - x0) + (e1 - e0) * (col + 1.0 - (e0 + e1) * 0.5)) / (x1 - x0)
+            }
+            let total = (d * inside + 0.5).floor()
+            let at = col.to_u64()
+            if at < cx1 { cover[base + (if at > cx0 { at - cx0 } else { 0u64 })] += total - given }
+            given = total
+            col += 1.0
+            if x1 <= col {
+                let at = col.to_u64()
+                if at < cx1 { cover[base + (if at > cx0 { at - cx0 } else { 0u64 })] += d - given }
+                break
+            }
+        }
+    }
+}
+
+/// Mixes `m` into columns `cx0..cx1` of `rows`, a part of a `w`-wide frame that starts at row `top`.
+/// `cover` is scratch space of `cx1 - cx0 + SPARE` per row; it is all zero before and after.
+priv fn mark(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, segs: [Seg], m: Mark, mut cover: Vec<f32>) {
+    let stride = cx1 - cx0 + SPARE
+    let bottom = top + rows.len() / w
+    let y0 = px(m.y0, bottom)
+    let from = if y0 > top { y0 } else { top }
+    let to = px(m.y1 + 1.0, bottom)
+    let mx0 = px(m.x0, w)
+    let mx1 = px(m.x1 + 1.0, w)
+    let left = if mx0 > cx0 { mx0 } else { cx0 }
+    let right = if mx1 < cx1 { mx1 } else { cx1 }
+    if from >= to || left >= right { return }
+    if m.fill {
+        for i in m.from..m.to { edge(mut cover, stride, top, from, to, cx0, right, mx0.to_f32(), mx1.to_f32(), segs[i]) }
+        for y in from..to {
+            let base = (y - top) * stride
+            let sum: f32 = 0.0
+            for i in left - cx0..right - cx0 {
+                sum += cover[base + i]
+                cover[base + i] = low((if sum < 0.0 { -sum } else { sum }) / UNIT, 1.0)
+            }
+        }
+    } else {
+        for i in m.from..m.to { sweep(mut cover, stride, top, from, to, left, right, cx0, segs[i]) }
+    }
+    let strength = m.alpha * 256.0
+    let over_rb = std.simd.u32x8.splat(m.ink & 0xFF00FFu32)
+    let over_g = std.simd.u32x8.splat((m.ink & 0x00FF00u32) >> 8u32)
+    let rb_mask = std.simd.u32x8.splat(0xFF00FFu32)
+    let g_mask = std.simd.u32x8.splat(0x00FF00u32)
+    let opaque = std.simd.u32x8.splat(0xFF000000u32)
+    let full = std.simd.u32x8.splat(256u32)
+    let zero = std.simd.f32x8.splat(0.0)
+    let by = std.simd.f32x8.splat(strength)
+    for y in from..to {
+        let base = (y - top) * w
+        let lane = (y - top) * stride
+        let x = left
+        while x + 8u64 <= right {
+            let c = std.simd.f32x8.load_slice(cover, lane + x - cx0)
+            if std.simd.boolx8.bitmask(c > zero) != 0u32 {
+                let a = std.simd.f32x8.to_u32(c * by)
+                let b = full - a
+                let was = std.simd.u32x8.load_slice(rows, base + x)
+                let rb = (((was & rb_mask) * b + over_rb * a) >> 8u32) & rb_mask
+                let g = (((was & g_mask) >> 8u32) * b + over_g * a) & g_mask
+                std.simd.u32x8.store_slice(opaque | rb | g, mut rows, base + x)
+            }
+            x += 8u64
+        }
+        while x < right {
+            let c = cover[lane + x - cx0]
+            if c > 0.0 { rows[base + x] = mix(rows[base + x], m.ink, (c * strength).to_u32()) }
+            x += 1u64
+        }
+        let z = left - cx0
+        while z < right - cx0 + 8u64 {
+            std.simd.f32x8.store_slice(zero, mut cover, lane + z)
+            z += 8u64
+        }
+    }
+}
+
+/// Draws a rounded rectangle under the same clipping rules as `mark`.
+priv fn panel(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, p: Panel) {
     let bottom = top + rows.len() / w
     let grow = p.soft * 0.5 + 1.0
     let left = px(p.x0 - grow, w)
@@ -181,11 +238,9 @@ pub fn panel(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, p: Panel) {
         let base = (y - top) * w
         for x in x0..x1 {
             let qx = (x.to_f32() + 0.5 - mx).abs() - hx
-            let ox = if qx > 0.0 { qx } else { 0.0 }
-            let oy = if qy > 0.0 { qy } else { 0.0 }
-            let deep = if qx > qy { qx } else { qy }
-            let inside = if deep < 0.0 { deep } else { 0.0 }
-            let d = (ox * ox + oy * oy).sqrt() + inside - p.radius
+            let ox = high(qx, 0.0)
+            let oy = high(qy, 0.0)
+            let d = (ox * ox + oy * oy).sqrt() + low(high(qx, qy), 0.0) - p.radius
             let c = clamp01(0.5 - d / p.soft)
             let cover = if p.soft > 1.0 { c * c * p.alpha } else { c * p.alpha }
             if cover > 0.0 { rows[base + x] = mix(rows[base + x], p.ink, (cover * 256.0).to_u32()) }
@@ -193,75 +248,94 @@ pub fn panel(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, p: Panel) {
     }
 }
 
-/// Draws text coverage under the same clipping rules as `stroke`.
-pub fn label(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, l: Label) {
-    if w == 0u64 || cx1 > w || l.x < 0.0 || l.y < 0.0 { return }
-    let bottom = top + rows.len() / w
-    let x = l.x.to_u64()
-    let y = l.y.to_u64()
-    for j in 0..l.h {
-        let row = y + j
-        if row < top || row >= bottom { continue }
-        for i in 0..l.w {
-            let col = x + i
-            if col < cx0 || col >= cx1 { continue }
-            let m = l.mask[j * l.w + i].to_u32()
-            if m > 0u32 {
-                let at = (row - top) * w + col
-                rows[at] = mix(rows[at], l.ink, m + (m >> 7u32))
+priv fn dots(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, d: Dots) {
+    if !(d.step >= 4.0) { return }
+    let h = rows.len() / w
+    let size = d.size.to_f32()
+    let j = ((top.to_f32() - size - 1.0 - d.y) / d.step).floor()
+    loop (j: f32 = j) {
+        let y = (d.y + j * d.step).floor()
+        if y >= (top + h).to_f32() { break }
+        for dy in 0..d.size {
+            let row = y + dy.to_f32()
+            if row < top.to_f32() || row >= (top + h).to_f32() { continue }
+            let base = (row.to_u64() - top) * w
+            let i = ((cx0.to_f32() - size - 1.0 - d.x) / d.step).floor()
+            loop (i: f32 = i) {
+                let x = (d.x + i * d.step).floor()
+                if x >= cx1.to_f32() { break }
+                for dx in 0..d.size {
+                    let col = x + dx.to_f32()
+                    if col >= cx0.to_f32() && col < cx1.to_f32() { rows[base + col.to_u64()] = d.ink }
+                }
+                continue(i + 1.0)
             }
         }
+        continue(j + 1.0)
     }
 }
 
-priv fn strokes(mut rows: [u32], w: u64, top: u64, x0: u64, x1: u64, segs: [Seg]) {
-    let y0 = top.to_f32()
-    let y1 = (top + rows.len() / w).to_f32()
-    for i in 0..segs.len() {
-        let s = segs[i]
-        let reach = s.r + 1.0
-        let above = s.y0 + reach < y0 && s.y1 + reach < y0
-        let below = s.y0 - reach > y1 && s.y1 - reach > y1
-        if !above && !below { stroke(mut rows, w, top, x0, x1, s) }
-    }
-}
+pub fn scratch(rows: u64, columns: u64) -> Vec<f32> { Vec.filled<f32>(rows * (columns + SPARE), 0.0) }
 
-/// Clears columns `x0..x1` of a run of rows, then draws `under`, the panels, `over` and the labels.
-pub fn band(mut rows: [u32], w: u64, top: u64, x0: u64, x1: u64, paper: u32, under: [Seg], scene: Scene, labels: [Label]) {
+/// Clears columns `x0..x1` of a run of rows, then draws the marks `picks` of `under`, the panels
+/// and `over`. `cover` is scratch space, all zero, for `scratch(rows, x1 - x0)` values.
+pub fn band(mut rows: [u32], w: u64, top: u64, x0: u64, x1: u64, scene: Scene, picks: [u32], mut cover: Vec<f32>) {
     if w == 0u64 || x0 >= x1 || x1 > w { return }
-    for y in 0..rows.len() / w {
-        for x in x0..x1 { rows[y * w + x] = paper }
+    let h = rows.len() / w
+    let paper = std.simd.u32x8.splat(scene.paper)
+    for y in 0..h {
+        let x = y * w + x0
+        let end = y * w + x1
+        while x + 8u64 <= end {
+            std.simd.u32x8.store_slice(paper, mut rows, x)
+            x += 8u64
+        }
+        while x < end {
+            rows[x] = scene.paper
+            x += 1u64
+        }
     }
-    strokes(mut rows, w, top, x0, x1, under)
+    dots(mut rows, w, top, x0, x1, scene.dots)
+    for i in 0..picks.len() { mark(mut rows, w, top, x0, x1, scene.segs, scene.under[picks[i].to_u64()], mut cover) }
     for i in 0..scene.panels.len() { panel(mut rows, w, top, x0, x1, scene.panels[i]) }
-    strokes(mut rows, w, top, x0, x1, scene.over)
-    for i in 0..labels.len() { label(mut rows, w, top, x0, x1, labels[i]) }
+    for i in 0..scene.over.len() { mark(mut rows, w, top, x0, x1, scene.segs, scene.over[i], mut cover) }
 }
 
 /// Redraws one block of a `w`-wide frame. Big blocks are spread over the available cores.
-pub fn paint(mut pixels: Vec<u32>, w: u64, at: Block, paper: u32, scene: Scene, labels: [Label]) needs { std.tasks.Tasks } {
+pub fn paint(mut pixels: Vec<u32>, w: u64, at: Block, scene: Scene) needs { std.tasks.Tasks } {
     if at.x0 >= at.x1 || at.y0 >= at.y1 || at.x1 > w || at.y1 * w > pixels.len() { return }
     let rows: [u32] = pixels.slice_mut(at.y0 * w, at.y1 * w)
-    if (at.x1 - at.x0) * (at.y1 - at.y0) < 500000u64 {
-        band(mut rows, w, at.y0, at.x0, at.x1, paper, scene.under, scene, labels)
-        return
-    }
-    let step = 24u64
-    // Sort the lines into bands once, so each core only looks at the ones it will draw.
+    let split = (at.x1 - at.x0) * (at.y1 - at.y0) >= 200000u64
+    let step = if split { 24u64 } else { at.y1 - at.y0 }
+    // Sort the marks into bands once, so each core only looks at the ones it will draw.
     let count = (at.y1 - at.y0 + step - 1u64) / step
-    let sorted: Vec<Vec<Seg>> = []
+    let sorted: Vec<Vec<u32>> = []
     for _ in 0..count { sorted.push([]) }
     for i in 0..scene.under.len() {
-        let s = scene.under[i]
-        let reach = s.r + 2.0
-        let y0 = px((if s.y0 < s.y1 { s.y0 } else { s.y1 }) - reach, at.y1)
-        let y1 = px((if s.y0 < s.y1 { s.y1 } else { s.y0 }) + reach, at.y1)
-        if y1 < at.y0 || y0 >= at.y1 { continue }
+        let m = scene.under[i]
+        let y0 = px(m.y0, at.y1)
+        let y1 = px(m.y1 + 1.0, at.y1)
+        if m.x1 + 1.0 < at.x0.to_f32() || m.x0 > at.x1.to_f32() || y1 < at.y0 || y0 >= at.y1 { continue }
         let first = if y0 > at.y0 { (y0 - at.y0) / step } else { 0u64 }
         let last = (y1 - at.y0) / step
-        for j in first..=last { if j < count { sorted[j].push(s) } }
+        for j in first..=last { if j < count { sorted[j].push(i.to_u32()) } }
     }
-    std.tasks.par_for_chunks_mut(mut rows, w * step) { i, mut part =>
-        band(mut part, w, at.y0 + i * step, at.x0, at.x1, paper, sorted[i], scene, labels)
+    if !split {
+        let cover = scratch(step, at.x1 - at.x0)
+        band(mut rows, w, at.y0, at.x0, at.x1, scene, sorted[0], mut cover)
+        return
+    }
+    // A few bands per task, so they can share one piece of scratch space.
+    let each = 3u64
+    std.tasks.par_for_chunks_mut(mut rows, w * step * each) { i, mut part =>
+        let cover = scratch(step, at.x1 - at.x0)
+        let rows_here = part.len() / w
+        let y = 0u64
+        while y < rows_here {
+            let end = if y + step < rows_here { y + step } else { rows_here }
+            let j = i * each + y / step
+            band(mut part[y * w..end * w], w, at.y0 + j * step, at.x0, at.x1, scene, sorted[j], mut cover)
+            y = end
+        }
     }
 }

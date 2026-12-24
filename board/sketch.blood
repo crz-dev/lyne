@@ -1,0 +1,572 @@
+/// Turns shapes into pen strokes: outlines, the wobble of a hand, shading and lettering.
+///
+/// Hand-drawn lines are one confident stroke: they drift slowly off the ideal outline, swell and
+/// thin like ink, and run a little past where they began. Every wobble comes from the shape's seed
+/// and the distance along the line, so a shape keeps its character while it is moved or resized.
+namespace board
+
+// ---- Wobble ----
+
+priv fn chance(seed: u32, i: f32) -> f32 {
+    let h = seed ^ (i.to_i64() & 0xFFFFFFFFi64).to_u32().wrapping_mul(0x9E3779B1u32)
+    h = (h ^ (h >> 15u32)).wrapping_mul(0x85EBCA77u32)
+    h = (h ^ (h >> 13u32)).wrapping_mul(0xC2B2AE3Du32)
+    ((h ^ (h >> 16u32)) & 0xFFFFFFu32).to_f32() / 8388608.0 - 1.0
+}
+
+/// Smooth noise between -1 and 1 that changes over a distance of about 1.
+priv fn noise(seed: u32, x: f32) -> f32 {
+    let i = x.floor()
+    let t = x - i
+    let u = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    let a = chance(seed, i)
+    a + (chance(seed, i + 1.0) - a) * u
+}
+
+priv fn ease(t: f32) -> f32 {
+    let u = limit(t, 0.0, 1.0)
+    u * (2.0 - u)
+}
+
+/// How `trace` draws: `wobble` is how far the line may drift. `pinned` keeps both ends exact,
+/// `closed` runs past the start, and `tail` thins the end.
+@derive(Copy)
+priv struct Hand { seed: u32, r: f32, wobble: f32, dashed: bool = false, pinned: bool = false, closed: bool = false, tail: bool = true }
+
+/// Draws along `line`, adding to `out`.
+priv fn trace(mut out: Vec<Node>, line: Vec<Pt>, hand: Hand) {
+    let n = line.len()
+    if n == 0u64 { return }
+    let total: f32 = 0.0
+    for i in 1..n { total += apart(line[i - 1u64], line[i]) }
+    if (hand.wobble == 0.0 && !hand.dashed) || total < 0.5 {
+        for i in 0..n { out.push(Node { x: line[i].x, y: line[i].y, r: hand.r, lift: i == 0u64 }) }
+        return
+    }
+    let over: f32 = if hand.closed && hand.wobble > 0.0 && !hand.dashed { low(8.0 + hand.r * 2.0, total * 0.03) } else { 0.0 }
+    let count = limit(((total + over) / 2.5).ceil(), 2.0, 1500.0).to_u64()
+    let step = (total + over) / count.to_f32()
+    let on = 6.0 + hand.r * 4.0
+    let off = 4.0 + hand.r * 4.5
+    let taper = 5.0 + hand.r * 4.0
+    let raw: Vec<Node> = Vec.with_capacity<Node>(count + 1u64)
+    let j = 1u64
+    let walked: f32 = 0.0
+    let lap: f32 = 0.0
+    let was_up = true
+    for i in 0..=count {
+        let s = i.to_f32() * step
+        if s - lap > total && lap == 0.0 {
+            // Past the end of a closed line: carry on from its start.
+            lap = total
+            j = 1u64
+            walked = 0.0
+        }
+        let at = s - lap
+        while j + 1u64 < n && walked + apart(line[j - 1u64], line[j]) < at {
+            walked += apart(line[j - 1u64], line[j])
+            j += 1u64
+        }
+        let len = apart(line[j - 1u64], line[j])
+        let p = between(line[j - 1u64], line[j], if len > 0.0 { low((at - walked) / len, 1.0) } else { 0.0 })
+        if hand.dashed {
+            let phase = s % (on + off)
+            if phase > on {
+                was_up = true
+                continue
+            }
+        }
+        let far = if hand.pinned { hand.wobble * ease(low(s, total - s) / 26.0) } else { hand.wobble }
+        let x = p.x + far * (noise(hand.seed, s / 58.0) + 0.3 * noise(hand.seed + 1u32, s / 17.0))
+        let y = p.y + far * (noise(hand.seed + 2u32, s / 58.0) + 0.3 * noise(hand.seed + 3u32, s / 17.0))
+        let r = hand.r
+        if hand.wobble > 0.0 {
+            r = r * (1.0 + 0.17 * noise(hand.seed + 4u32, s / 34.0))
+            if !hand.dashed {
+                r = r * (0.6 + 0.4 * ease(s / taper))
+                if hand.tail { r = r * (0.45 + 0.55 * ease((total + over - s) / taper)) }
+            }
+        }
+        raw.push(Node { x, y, r, lift: was_up })
+        was_up = false
+    }
+    thin(raw, mut out)
+}
+
+/// Copies `v` to `out` without the points that sit on a straight line between their neighbours.
+priv fn thin(v: Vec<Node>, mut out: Vec<Node>) {
+    let n = v.len()
+    if n == 0u64 { return }
+    out.push(v[0])
+    let i = 0u64
+    while i + 1u64 < n {
+        let best = i + 1u64
+        let j = i + 2u64
+        while j < n && j < i + 14u64 && !v[j].lift && !v[j - 1u64].lift {
+            let p = v[i]
+            let q = v[j]
+            let dx = q.x - p.x
+            let dy = q.y - p.y
+            let len = (dx * dx + dy * dy).sqrt()
+            let fits = len > 0.0
+            let k = i + 1u64
+            while fits && k < j {
+                let m = v[k]
+                let off = ((m.x - p.x) * dy - (m.y - p.y) * dx).abs() / len
+                let r = p.r + (q.r - p.r) * (k - i).to_f32() / (j - i).to_f32()
+                fits = off < 0.025 && (m.r - r).abs() < 0.03
+                k += 1u64
+            }
+            if !fits { break }
+            best = j
+            j += 1u64
+        }
+        out.push(v[best])
+        i = best
+    }
+}
+
+// ---- Outlines ----
+
+priv fn bend(mut out: Vec<Pt>, a: Pt, c: Pt, z: Pt, steps: u64) {
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        out.push(between(between(a, c, t), between(c, z, t), t))
+    }
+}
+
+/// A closed line through `corners`, each rounded by up to `radius`.
+priv fn rounded(corners: Vec<Pt>, radius: f32) -> Vec<Pt> {
+    let n = corners.len()
+    let out: Vec<Pt> = []
+    for i in 0..=n {
+        let c = corners[i % n]
+        let p = corners[(i + n - 1u64) % n]
+        let q = corners[(i + 1u64) % n]
+        let to_p = apart(c, p)
+        let to_q = apart(c, q)
+        let r = low(radius, low(to_p, to_q) * 0.45)
+        let start = if to_p > 0.0 { between(c, p, r / to_p) } else { c }
+        let end = if to_q > 0.0 { between(c, q, r / to_q) } else { c }
+        // Starting just after the first corner leaves the join on a straight stretch.
+        if i > 0u64 {
+            out.push(start)
+            bend(mut out, start, c, end, 8u64)
+        } else {
+            out.push(end)
+        }
+    }
+    out
+}
+
+/// Part of the ellipse with middle `c`, in turns: 0 is right, a quarter is down.
+priv fn arc(mut out: Vec<Pt>, c: Pt, rx: f32, ry: f32, from: f32, to: f32) {
+    let steps = limit((high(rx, ry) * (to - from).abs() * 6.3).sqrt() * 2.6, 12.0, 160.0).to_u64()
+    for i in 0..=steps {
+        let t = (from + (to - from) * i.to_f32() / steps.to_f32()) * 6.2831853
+        out.push(Pt { x: c.x + std.f32.cos(t) * rx, y: c.y + std.f32.sin(t) * ry })
+    }
+}
+
+/// Stretches `v` to fill the box from `a` to `z`.
+priv fn fit(mut v: Vec<Pt>, a: Pt, z: Pt) {
+    let b = bounds_of(v)
+    let w = high(b.x1 - b.x0, 0.001)
+    let h = high(b.y1 - b.y0, 0.001)
+    for i in 0..v.len() {
+        v[i] = Pt { x: a.x + (v[i].x - b.x0) / w * (z.x - a.x), y: a.y + (v[i].y - b.y0) / h * (z.y - a.y) }
+    }
+}
+
+priv fn bounds_of(v: Vec<Pt>) -> Area {
+    if v.len() == 0u64 { return Area {} }
+    let b = Area { x0: v[0].x, y0: v[0].y, x1: v[0].x, y1: v[0].y }
+    for i in 1..v.len() {
+        let p = v[i]
+        b = Area { x0: low(b.x0, p.x), y0: low(b.y0, p.y), x1: high(b.x1, p.x), y1: high(b.y1, p.y) }
+    }
+    b
+}
+
+/// The depth of a cylinder's lid.
+priv fn lid(w: f32, h: f32) -> f32 { low(low(h * 0.16, w * 0.22), 26.0) }
+
+/// The ideal outline of a closed shape, ending where it began.
+priv fn outline(kind: Kind, a: Pt, z: Pt) -> Vec<Pt> {
+    let w = z.x - a.x
+    let h = z.y - a.y
+    let mid = between(a, z, 0.5)
+    let small = low(w, h)
+    match kind {
+        .Ellipse => {
+            let v: Vec<Pt> = []
+            arc(mut v, mid, w * 0.5, h * 0.5, -0.3, 0.7)
+            v
+        }
+        .Diamond => rounded([Pt { x: mid.x, y: a.y }, Pt { x: z.x, y: mid.y }, Pt { x: mid.x, y: z.y }, Pt { x: a.x, y: mid.y }].to_vec(), low(small * 0.16, 14.0))
+        .Triangle => rounded([Pt { x: mid.x, y: a.y }, z, Pt { x: a.x, y: z.y }].to_vec(), low(small * 0.1, 9.0))
+        .Hexagon => {
+            let e = low(w * 0.25, h * 0.4)
+            rounded([Pt { x: a.x + e, y: a.y }, Pt { x: z.x - e, y: a.y }, Pt { x: z.x, y: mid.y }, Pt { x: z.x - e, y: z.y }, Pt { x: a.x + e, y: z.y }, Pt { x: a.x, y: mid.y }].to_vec(), low(small * 0.12, 9.0))
+        }
+        .Star => {
+            let v: Vec<Pt> = []
+            for i in 0..10u64 {
+                let t = (i.to_f32() / 10.0 - 0.25) * 6.2831853
+                let r: f32 = if i % 2u64 == 0u64 { 1.0 } else { 0.46 }
+                v.push(Pt { x: std.f32.cos(t) * r, y: std.f32.sin(t) * r })
+            }
+            fit(mut v, a, z)
+            rounded(v, low(small * 0.05, 6.0))
+        }
+        .Cloud => {
+            // Half circles bulging out from points spread unevenly around an ellipse.
+            let at: [f32; 9] = [-0.31, -0.13, 0.02, 0.17, 0.31, 0.45, 0.55, 0.62, 0.69]
+            let v: Vec<Pt> = []
+            for i in 0..8u64 {
+                let t = at[i] * 6.2831853
+                let u = at[i + 1u64] * 6.2831853
+                let p = Pt { x: std.f32.cos(t) * w, y: std.f32.sin(t) * h }
+                let q = Pt { x: std.f32.cos(u) * w, y: std.f32.sin(u) * h }
+                let c = between(p, q, 0.5)
+                let hx = (q.x - p.x) * 0.5
+                let hy = (q.y - p.y) * 0.5
+                for j in 0..=14u64 {
+                    let s = j.to_f32() / 14.0 * 3.14159265
+                    let cos = std.f32.cos(s)
+                    let sin = std.f32.sin(s) * 0.92
+                    v.push(Pt { x: c.x - hx * cos + hy * sin, y: c.y - hy * cos - hx * sin })
+                }
+            }
+            fit(mut v, a, z)
+            v
+        }
+        .Cylinder => {
+            let e = lid(w, h)
+            let v: Vec<Pt> = [Pt { x: a.x, y: a.y + e }]
+            arc(mut v, Pt { x: mid.x, y: z.y - e }, w * 0.5, e, 0.5, 0.0)
+            arc(mut v, Pt { x: mid.x, y: a.y + e }, w * 0.5, e, 0.0, -0.5)
+            v
+        }
+        .Bubble => {
+            let y = z.y - low(h * 0.24, 34.0)
+            let t = low(w * 0.16, 30.0)
+            let x = a.x + w * 0.2
+            rounded([Pt { x: a.x, y: a.y }, Pt { x: z.x, y: a.y }, Pt { x: z.x, y }, Pt { x: x + t, y }, Pt { x: x - t * 0.35, y: z.y }, Pt { x, y }, Pt { x: a.x, y }].to_vec(), low(low(w, h * 0.76) * 0.2, 16.0))
+        }
+        _ => rounded([a, Pt { x: z.x, y: a.y }, z, Pt { x: a.x, y: z.y }].to_vec(), low(small * 0.2, 18.0))
+    }
+}
+
+/// The part of a closed shape's box that is good for writing in.
+priv fn page(kind: Kind, a: Pt, z: Pt) -> Area {
+    let w = z.x - a.x
+    let h = z.y - a.y
+    let (l, t, r, b): (f32, f32, f32, f32) = match kind {
+        .Ellipse => (0.13, 0.13, 0.13, 0.13)
+        .Diamond => (0.2, 0.2, 0.2, 0.2)
+        .Triangle => (0.22, 0.4, 0.22, 0.04)
+        .Hexagon => (0.12, 0.05, 0.12, 0.05)
+        .Star => (0.24, 0.3, 0.24, 0.22)
+        .Cloud => (0.12, 0.16, 0.12, 0.12)
+        .Cylinder => (0.05, 0.24, 0.05, 0.08)
+        .Bubble => (0.05, 0.04, 0.05, low(0.24, 34.0 / high(h, 1.0)))
+        _ => (0.04, 0.04, 0.04, 0.04)
+    }
+    Area { x0: a.x + w * l, y0: a.y + h * t, x1: z.x - w * r, y1: z.y - h * b }
+}
+
+/// The part of the line from `p` to `q` inside `a`, as shares of its length; empty when it misses.
+priv fn crossing(p: Pt, q: Pt, a: Area) -> (f32, f32) {
+    let dx = q.x - p.x
+    let dy = q.y - p.y
+    let (x0, x1) = if dx > 0.0 { ((a.x0 - p.x) / dx, (a.x1 - p.x) / dx) } else { ((a.x1 - p.x) / dx, (a.x0 - p.x) / dx) }
+    let (y0, y1) = if dy > 0.0 { ((a.y0 - p.y) / dy, (a.y1 - p.y) / dy) } else { ((a.y1 - p.y) / dy, (a.y0 - p.y) / dy) }
+    (high(high(x0, y0), 0.0), low(low(x1, y1), 1.0))
+}
+
+/// The box around a label, or an empty one.
+priv fn label_box(s: Shape) -> Area {
+    if s.text.len() == 0u64 { return Area {} }
+    let b = Area { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
+    for i in 0..s.letters.len() {
+        let l = s.letters[i]
+        b = Area { x0: low(b.x0, l.x), y0: low(b.y0, l.y - s.font * 0.85), x1: high(b.x1, l.x), y1: high(b.y1, l.y + s.font * 0.3) }
+    }
+    grown(b, s.font * 0.22)
+}
+
+/// Parallel strokes across `area`, leaving `clear` free for a label.
+priv fn shade(mut out: Vec<Node>, area: Vec<Pt>, clear: Area, seed: u32, size: u32, r: f32) {
+    let cos: f32 = 0.7431448
+    let sin: f32 = -0.6691306
+    // Work in a frame turned so the strokes run along u.
+    let turned: Vec<Pt> = Vec.with_capacity<Pt>(area.len())
+    for i in 0..area.len() { turned.push(Pt { x: area[i].x * cos + area[i].y * sin, y: area[i].y * cos - area[i].x * sin }) }
+    let b = bounds_of(turned)
+    let gap = high(6.5 + size.to_f32() * 2.0, (b.y1 - b.y0) / 300.0)
+    let v = b.y0 + gap * 0.6
+    let k = 0u32
+    while v < b.y1 {
+        let y = v + gap * 0.16 * chance(seed + 9u32, k.to_f32())
+        let hits: Vec<f32> = []
+        for i in 0..turned.len() {
+            let p = turned[i]
+            let q = turned[if i == 0u64 { turned.len() - 1u64 } else { i - 1u64 }]
+            if (p.y > y) != (q.y > y) { hits.push(p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y)) }
+        }
+        // Few enough to sort by hand.
+        for i in 1..hits.len() {
+            let j = i
+            while j > 0u64 && hits[j - 1u64] > hits[j] {
+                let t = hits[j]
+                hits[j] = hits[j - 1u64]
+                hits[j - 1u64] = t
+                j -= 1u64
+            }
+        }
+        let i = 0u64
+        while i + 1u64 < hits.len() {
+            let x0 = hits[i] + r + 2.0 + chance(seed + 5u32, k.to_f32())
+            let x1 = hits[i + 1u64] - r - 2.0 + chance(seed + 6u32, k.to_f32())
+            if x1 - x0 > 3.0 {
+                let p = Pt { x: x0 * cos - y * sin, y: x0 * sin + y * cos }
+                let q = Pt { x: x1 * cos - y * sin, y: x1 * sin + y * cos }
+                let hand = Hand { seed: seed + 31u32 * k, r: r * 0.62, wobble: 0.7 }
+                let cut: (f32, f32) = if clear.x1 > clear.x0 { crossing(p, q, clear) } else { (1.0f32, 0.0f32) }
+                if cut.0 < cut.1 {
+                    let m = between(p, q, cut.0)
+                    let n = between(p, q, cut.1)
+                    if apart(p, m) > 3.0 { trace(mut out, [p, m].to_vec(), hand) }
+                    if apart(n, q) > 3.0 { trace(mut out, [n, q].to_vec(), hand) }
+                } else {
+                    trace(mut out, [p, q].to_vec(), hand)
+                }
+            }
+            i += 2u64
+        }
+        v += gap
+        k += 1u32
+    }
+}
+
+// ---- Pen ink ----
+
+/// A stroke through the points of a pen: a smooth curve that meets every one of them.
+priv fn flow(mut out: Vec<Node>, pts: Vec<Pt>, press: Vec<f32>, r: f32, even: bool) {
+    let n = pts.len()
+    if n == 0u64 { return }
+    let total: f32 = 0.0
+    for i in 1..n { total += apart(pts[i - 1u64], pts[i]) }
+    if n == 1u64 || total < r * 0.5 {
+        out.push(Node { x: pts[0].x, y: pts[0].y, r: if even { r } else { r * 1.15 }, lift: true })
+        return
+    }
+    let taper = low(r * 4.0 + 3.0, total * 0.3)
+    let s: f32 = 0.0
+    let put = Node { x: pts[0].x, y: pts[0].y, r: ink_width(r, press[0], 0.0, total, taper, even), lift: true }
+    out.push(put)
+    for i in 0..n - 1u64 {
+        let p1 = pts[i]
+        let p2 = pts[i + 1u64]
+        let len = apart(p1, p2)
+        if len <= 0.0 { continue }
+        let p0 = if i > 0u64 { pts[i - 1u64] } else { p1 }
+        let p3 = if i + 2u64 < n { pts[i + 2u64] } else { p2 }
+        // Tangents that respect uneven spacing (centripetal), so fast corners never loop.
+        let d1 = len.sqrt()
+        let d0 = high(apart(p0, p1).sqrt(), 0.0001)
+        let d2 = high(apart(p2, p3).sqrt(), 0.0001)
+        let m1 = if i > 0u64 {
+            Pt { x: tangent(p0.x, p1.x, p2.x, d0, d1), y: tangent(p0.y, p1.y, p2.y, d0, d1) }
+        } else { Pt { x: p2.x - p1.x, y: p2.y - p1.y } }
+        let m2 = if i + 2u64 < n {
+            Pt { x: -tangent(p3.x, p2.x, p1.x, d2, d1), y: -tangent(p3.y, p2.y, p1.y, d2, d1) }
+        } else { Pt { x: p2.x - p1.x, y: p2.y - p1.y } }
+        let turn = (m1.x - m2.x).abs() + (m1.y - m2.y).abs()
+        let near_end = !even && (s < taper || total - s - len < taper)
+        let steps = limit((turn * 6.0).sqrt() + (if near_end { len / 2.0 } else { 0.0 }), 1.0, 24.0).ceil().to_u64()
+        for j in 1..=steps {
+            let t = j.to_f32() / steps.to_f32()
+            let u = 1.0 - t
+            let h1 = t * u * u
+            let h2 = -t * t * u
+            let e = t * t * (3.0 - 2.0 * t)
+            let q = Pt { x: p1.x + (p2.x - p1.x) * e + m1.x * h1 + m2.x * h2, y: p1.y + (p2.y - p1.y) * e + m1.y * h1 + m2.y * h2 }
+            let f = press[i] + (press[i + 1u64] - press[i]) * t
+            out.push(Node { x: q.x, y: q.y, r: ink_width(r, f, s + len * t, total, taper, even) })
+        }
+        s += len
+    }
+}
+
+/// The curve's direction at `b`, scaled to the span from `b` to `c`.
+priv fn tangent(a: f32, b: f32, c: f32, before: f32, after: f32) -> f32 {
+    ((b - a) / before - (c - a) / (before + after) + (c - b) / after) * after
+}
+
+priv fn ink_width(r: f32, press: f32, s: f32, total: f32, taper: f32, even: bool) -> f32 {
+    if even { return r }
+    let tip = ease(low(s, total - s) / taper)
+    r * (0.5 + press) * (0.4 + 0.6 * tip)
+}
+
+// ---- Lettering ----
+
+priv const LINE_HEIGHT: f32 = 1.42
+priv const BASELINE: f32 = 1.02
+
+priv fn wide(glyphs: Map<u32, Glyph>, code: u32) -> f32 {
+    if glyphs.get_view(code) is .Some(g) { g.wide } else { 0.5 }
+}
+
+/// Places each character of `s.text`, wrapping and centring labels inside closed shapes.
+priv fn letter(mut s: Shape, glyphs: Map<u32, Glyph>) {
+    s.letters.clear()
+    let label = s.kind.closed()
+    let n = s.text.len()
+    if (label && n == 0u64) || (!label && s.kind != .Text) { return }
+    let box = page(s.kind, s.a, s.z)
+    let most: f32 = if label { high(box.x1 - box.x0, s.font) } else { 1.0e9 }
+    // First decide where each line starts.
+    let starts: Vec<u64> = [0u64]
+    let widths: Vec<f32> = []
+    let x: f32 = 0.0
+    let gap = 0u64
+    let at_gap: f32 = 0.0
+    let i = 0u64
+    while i < n {
+        let c = s.text[i]
+        if c == 10u32 {
+            widths.push(x)
+            starts.push(i + 1u64)
+            x = 0.0
+            gap = 0u64
+            i += 1u64
+            continue
+        }
+        let w = wide(glyphs, c) * s.font
+        if x + w > most && c != 32u32 && i > starts[starts.len() - 1u64] {
+            if gap > 0u64 {
+                // Take the unfinished word along to the next line.
+                widths.push(at_gap)
+                starts.push(gap)
+                x = 0.0
+                for j in gap..i { x += wide(glyphs, s.text[j]) * s.font }
+            } else {
+                widths.push(x)
+                starts.push(i)
+                x = 0.0
+            }
+            gap = 0u64
+        }
+        if c == 32u32 {
+            at_gap = x
+            gap = i + 1u64
+        }
+        x += w
+        i += 1u64
+    }
+    widths.push(x)
+    let rows = starts.len()
+    let tall = rows.to_f32() * LINE_HEIGHT * s.font
+    let top = if label { (box.y0 + box.y1 - tall) * 0.5 } else { s.a.y }
+    let widest: f32 = 0.0
+    for row in 0..rows {
+        widest = high(widest, widths[row])
+        let y = top + (row.to_f32() * LINE_HEIGHT + BASELINE) * s.font
+        let x = if label { (box.x0 + box.x1 - widths[row]) * 0.5 } else { s.a.x }
+        let end = if row + 1u64 < rows { starts[row + 1u64] } else { n + 1u64 }
+        for i in starts[row]..end {
+            let code = if i < n { s.text[i] } else { 0u32 }
+            s.letters.push(Letter { code, x, y })
+            if i < n && code != 10u32 { x += wide(glyphs, code) * s.font }
+        }
+    }
+    if !label { s.z = Pt { x: s.a.x + high(widest, s.font * 0.3), y: s.a.y + tall } }
+}
+
+// ---- Putting it together ----
+
+/// The point a bowed line curves towards.
+priv fn elbow(a: Pt, z: Pt, bow: f32) -> Pt {
+    Pt { x: (a.x + z.x) * 0.5 - (z.y - a.y) * bow * 2.0, y: (a.y + z.y) * 0.5 + (z.x - a.x) * bow * 2.0 }
+}
+
+/// Works out everything drawn for `s`.
+priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
+    s.path.clear()
+    s.hatch.clear()
+    s.area.clear()
+    s.letters.clear()
+    let r = thickness(s.kind, s.style.size)
+    // Room to count up from without overflowing.
+    let seed = s.seed & 0x3FFFFFFFu32
+    let clean = s.style.line == 1u32
+    let dashed = s.style.line == 2u32
+    if s.kind.inked() {
+        flow(mut s.path, s.pts, s.press, r, s.kind == .Marker)
+        let b = bounds_of(s.pts)
+        s.a = Pt { x: b.x0, y: b.y0 }
+        s.z = Pt { x: b.x1, y: b.y1 }
+    } else if s.kind.straight() {
+        let len = apart(s.a, s.z)
+        let c = elbow(s.a, s.z, s.bow)
+        let line: Vec<Pt> = [s.a]
+        if s.bow == 0.0 { line.push(s.z) } else { bend(mut line, s.a, c, s.z, limit((len * s.bow.abs()).sqrt() * 4.0, 8.0, 80.0).to_u64()) }
+        let wobble: f32 = if clean { 0.0 } else { limit(len * 0.006, 0.3, 1.5) }
+        trace(mut s.path, line, Hand { seed, r, wobble, dashed, pinned: true, tail: s.kind == .Line })
+        if s.kind == .Arrow && len > 1.0 {
+            // Aim the head along the last stretch of the line, not just its very end.
+            let size = low(11.0 + r * 4.2, len * 0.45)
+            let back = low(size * 1.1 / len, 0.5)
+            let p = between(between(s.a, c, 1.0 - back), between(c, s.z, 1.0 - back), 1.0 - back)
+            let d = high(apart(p, s.z), 0.001)
+            let ux = (p.x - s.z.x) / d
+            let uy = (p.y - s.z.y) / d
+            let left = 0.47 + (if clean { 0.0 } else { 0.05 * chance(seed, 1.0) })
+            let right = 0.47 + (if clean { 0.0 } else { 0.05 * chance(seed, 2.0) })
+            for turn in [left, -right] {
+                let cos = std.f32.cos(turn) * size
+                let sin = std.f32.sin(turn) * size
+                let tip = Pt { x: s.z.x + ux * cos - uy * sin, y: s.z.y + ux * sin + uy * cos }
+                // A barb that curls in very slightly, as a flick of the wrist does.
+                let m = between(s.z, tip, 0.5)
+                let curl: f32 = if clean { 0.0 } else if turn > 0.0 { 0.05 } else { -0.05 }
+                let barb: Vec<Pt> = [s.z]
+                bend(mut barb, s.z, Pt { x: m.x + (tip.y - s.z.y) * curl, y: m.y - (tip.x - s.z.x) * curl }, tip, 6u64)
+                for i in 0..barb.len() {
+                    let t = i.to_f32() / 6.0
+                    s.path.push(Node { x: barb[i].x, y: barb[i].y, r: if clean { r } else { r * (1.05 - 0.4 * t) }, lift: i == 0u64 })
+                }
+            }
+        }
+    } else if s.kind.closed() {
+        let line = outline(s.kind, s.a, s.z)
+        let around = 2.0 * (s.z.x - s.a.x + s.z.y - s.a.y)
+        let wobble: f32 = if clean { 0.0 } else { limit(around * 0.0028, 0.35, 1.7) }
+        trace(mut s.path, line, Hand { seed, r, wobble, dashed, closed: true, tail: true })
+        if s.style.fill == 2u32 && !clean && !dashed {
+            // Colour up to the line as drawn, not the ideal one.
+            for i in 0..s.path.len() { s.area.push(Pt { x: s.path[i].x, y: s.path[i].y }) }
+        } else {
+            for i in 0..line.len() { s.area.push(line[i]) }
+        }
+        if s.kind == .Cylinder {
+            let e = lid(s.z.x - s.a.x, s.z.y - s.a.y)
+            let rim: Vec<Pt> = []
+            arc(mut rim, Pt { x: (s.a.x + s.z.x) * 0.5, y: s.a.y + e }, (s.z.x - s.a.x) * 0.5, e, 0.5, 0.0)
+            trace(mut s.path, rim, Hand { seed: seed + 77u32, r, wobble, dashed })
+        }
+        letter(mut s, glyphs)
+        if s.style.fill == 1u32 { shade(mut s.hatch, line, label_box(s), seed + 500u32, s.style.size, r) }
+    }
+    let b = Area {}
+    if s.kind == .Text {
+        letter(mut s, glyphs)
+        b = Area { x0: s.a.x, y0: s.a.y, x1: s.z.x, y1: s.z.y }
+    }
+    for i in 0..s.path.len() { b = joined(b, around(Pt { x: s.path[i].x, y: s.path[i].y }, s.path[i].r)) }
+    for i in 0..s.letters.len() { b = joined(b, around(Pt { x: s.letters[i].x + s.font * 0.3, y: s.letters[i].y - s.font * 0.3 }, s.font * 1.1)) }
+    s.bounds = b
+}

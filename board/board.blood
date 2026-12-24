@@ -1,91 +1,98 @@
 /// The whiteboard: what has been drawn, how it is viewed, and what each input does to it.
-/// Inputs mark the part of the screen they changed; `paint` redraws only that part.
+/// Inputs mark the parts of the screen they changed; `paint` redraws only those.
 namespace board
 
-pub const PAPER: u32 = 0xFF121214
-priv const INK: u32 = 0xFFEBEBF0
-
 @derive(Copy, Eq, Show)
-pub enum Tool { Hand, Pen, Rect }
+pub enum Tool { Select, Hand, Eraser, Draw { kind: Kind } }
 
-/// A point on the board, or on the screen in pixels.
-@derive(Copy)
-pub struct Pt { x: f32, y: f32 }
-
-/// A drawn line through `pts`, in board units. A rectangle is a line that ends where it began.
-pub struct Shape { pts: Vec<Pt> = [], r: f32 = 1.25, ink: u32 = 0xFFEBEBF0, x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
-
-/// A screen area in pixels; empty while `x1 <= x0`.
-@derive(Copy)
-pub struct Area { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
-
+/// What the mouse or pen is doing while it is held down.
 @derive(Copy, Eq)
-priv enum Drag { None, Pan, Draw }
+priv enum Drag { None, Pan, Draw, Move, Size { edges: u32 }, End { which: u32 }, Lasso, Erase, Caret }
 
 pub struct Board {
     shapes: Vec<Shape> = []
-    undone: Vec<Shape> = []
-    tool: Tool = .Pen
+    tool: Tool = Tool.Draw { kind: Kind.Pen }
+    /// How the next shape will look.
+    style: Style = Style {}
+    light: bool = false
+    dots: bool = true
     /// The board point at the window's top left, and the zoom (1 is 100%).
-    cam: Pt = Pt { x: 0.0, y: 0.0 }
+    cam: Pt = Pt {}
     zoom: f32 = 1.0
     /// Window size in pixels, and pixels per interface unit on this display.
     w: f32 = 0.0
     h: f32 = 0.0
     k: f32 = 1.0
-    dirty: Area = Area {}
     /// Goes up with every change worth saving.
     edits: u64 = 0
-    /// Words shown on the board. The window fills in their pixels.
-    percent: ink.Label = ink.Label {}
-    hint: ink.Label = ink.Label {}
+    /// The characters text is drawn with. Those of the interface are stored `INTERFACE` higher.
+    glyphs: Map<u32, Glyph> = Map.new<u32, Glyph>()
+
+    /// Set before each input: the time in milliseconds, how hard a pen presses (0 to 1, negative
+    /// for a mouse), and which keys are held.
+    now: f64 = 0.0
+    pressure: f32 = -1.0
+    shift: bool = false
+    alt: bool = false
+
+    priv dirty: Vec<Area> = []
+    /// Where the bars were last drawn.
+    priv shown: Vec<Area> = []
+    priv next_id: u32 = 1
+    priv past: Vec<Step> = []
+    priv future: Vec<Step> = []
+    /// Copies of the shapes being changed, from before the change.
+    priv before: Vec<Was> = []
+    priv copied: Vec<Shape> = []
+    priv pastes: u32 = 0
+
     priv drag: Drag = .None
     priv live: Shape = Shape {}
-    priv from: Pt = Pt { x: 0.0, y: 0.0 }
-    priv last: Pt = Pt { x: 0.0, y: 0.0 }
-    priv bend: Pt = Pt { x: 0.0, y: 0.0 }
-    priv mouse: Pt = Pt { x: 0.0, y: 0.0 }
-    priv hover: u64 = 99
+    /// Where the drag began and where it is, on the board.
+    priv from: Pt = Pt {}
+    priv last: Pt = Pt {}
+    /// How far a move has already moved things, and the box a resize started from.
+    priv slid: Pt = Pt {}
+    priv frame: Area = Area {}
+    priv strayed: bool = false
+    /// Pen positions as they came in, before smoothing.
+    priv raw: Vec<Pt> = []
+    priv raw_press: Vec<f32> = []
+    /// The same positions after the wide smoothing.
+    priv ironed: Vec<Pt> = []
+    priv speed: f32 = 0.0
+    priv clock: f64 = 0.0
+
+    /// The shape whose text is being edited (0 for none), and the selected characters.
+    priv editing: u32 = 0
+    priv fresh: bool = false
+    priv caret: u64 = 0
+    priv anchor: u64 = 0
+
+    /// The mouse in pixels, the button under it, and whether to explain that button.
+    priv mouse: Pt = Pt {}
+    priv hover: u64 = 0
+    priv tip: bool = false
+    /// The button under the mouse has been explained or pressed, so it needs no tooltip.
+    priv known: bool = false
+    priv more: bool = false
+    /// The shape last picked from the extra shapes.
+    priv extra: Kind = .Star
+    /// Shape an arrow would stick to if let go now.
+    priv target: u32 = 0
+    /// A zoom or scroll still easing to its end.
+    priv glide_zoom: f32 = 0.0
+    priv glide_at: Pt = Pt {}
+    /// The tool to go back to once a pen's eraser end is lifted.
+    priv flipped: Option<Tool> = .None
+    priv glide: Pt = Pt {}
 }
+
+/// Added to a character's number for the interface font.
+pub const INTERFACE: u32 = 0x1000000
 
 /// An empty board for a display with `k` pixels per interface unit.
 pub fn Board.new(k: f32) -> Board { Board { k } }
-
-priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
-priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
-
-// ---- Interface layout ----
-
-/// Buttons, in order: hand, pen, rectangle, undo, redo, zoom out, zoom level, zoom in.
-priv const BUTTONS: u64 = 8
-
-priv fn toolbar(b: Board) -> Area {
-    let w = 215.0 * b.k
-    let x = ((b.w - w) * 0.5).floor()
-    Area { x0: x, y0: 14.0 * b.k, x1: x + w, y1: 64.0 * b.k }
-}
-
-priv fn zoombar(b: Board) -> Area { Area { x0: 14.0 * b.k, y0: b.h - 54.0 * b.k, x1: 150.0 * b.k, y1: b.h - 14.0 * b.k } }
-
-priv fn button(b: Board, i: u64) -> Area {
-    if i < 5u64 {
-        let t = toolbar(b)
-        let x = t.x0 + (6.0 + i.to_f32() * 38.0 + (if i > 2u64 { 13.0 } else { 0.0 })) * b.k
-        return Area { x0: x, y0: t.y0 + 6.0 * b.k, x1: x + 38.0 * b.k, y1: t.y1 - 6.0 * b.k }
-    }
-    let z = zoombar(b)
-    let x = if i == 5u64 { 5.0 } else if i == 6u64 { 37.0 } else { 99.0 }
-    let w = if i == 6u64 { 62.0 } else { 32.0 }
-    Area { x0: z.x0 + x * b.k, y0: z.y0 + 5.0 * b.k, x1: z.x0 + (x + w) * b.k, y1: z.y1 - 5.0 * b.k }
-}
-
-priv fn inside(a: Area, p: Pt) -> bool { p.x >= a.x0 && p.x < a.x1 && p.y >= a.y0 && p.y < a.y1 }
-
-/// Which button is under `p`; `BUTTONS` for the rest of a bar, 99 for the board.
-priv fn hit(b: Board, p: Pt) -> u64 {
-    for i in 0..BUTTONS { if inside(button(b, i), p) { return i } }
-    if inside(toolbar(b), p) || inside(zoombar(b), p) { BUTTONS } else { 99u64 }
-}
 
 // ---- Coordinates and redraw tracking ----
 
@@ -96,172 +103,362 @@ pub fn Board.to_board(b: Board, p: Pt) -> Pt { Pt { x: b.cam.x + p.x / scale(b),
 
 priv fn to_screen(b: Board, p: Pt) -> Pt { Pt { x: (p.x - b.cam.x) * scale(b), y: (p.y - b.cam.y) * scale(b) } }
 
-priv fn touch(mut b: Board, a: Area) {
-    if a.x1 <= a.x0 { return }
-    if b.dirty.x1 <= b.dirty.x0 { b.dirty = a; return }
-    b.dirty = Area { x0: low(b.dirty.x0, a.x0), y0: low(b.dirty.y0, a.y0), x1: high(b.dirty.x1, a.x1), y1: high(b.dirty.y1, a.y1) }
+priv fn screen_area(b: Board, a: Area) -> Area {
+    let p = to_screen(b, Pt { x: a.x0, y: a.y0 })
+    let q = to_screen(b, Pt { x: a.x1, y: a.y1 })
+    Area { x0: p.x, y0: p.y, x1: q.x, y1: q.y }
 }
 
-priv fn grown(a: Area, by: f32) -> Area { Area { x0: a.x0 - by, y0: a.y0 - by, x1: a.x1 + by, y1: a.y1 + by } }
+priv fn size_of(a: Area) -> f32 { high(a.x1 - a.x0, 0.0) * high(a.y1 - a.y0, 0.0) }
 
-pub fn Board.touch_all(mut b: Board) { b.dirty = Area { x0: 0.0, y0: 0.0, x1: b.w, y1: b.h } }
-
-/// Includes the shadow around each bar.
-priv fn touch_bars(mut b: Board) {
-    touch(mut b, grown(toolbar(b), 20.0 * b.k))
-    touch(mut b, grown(zoombar(b), 20.0 * b.k))
+/// Marks part of the screen for redrawing. Areas are merged when that costs little extra drawing.
+priv fn touch(mut b: Board, area: Area) {
+    let a = Area { x0: high(area.x0, 0.0), y0: high(area.y0, 0.0), x1: low(area.x1, b.w), y1: low(area.y1, b.h) }
+    if a.x1 <= a.x0 || a.y1 <= a.y0 { return }
+    let i = 0u64
+    while i < b.dirty.len() {
+        let both = joined(b.dirty[i], a)
+        if size_of(both) <= (size_of(b.dirty[i]) + size_of(a)) * 1.25 || b.dirty.len() >= 12u64 {
+            b.dirty[i] = b.dirty[b.dirty.len() - 1u64]
+            let _ = try b.dirty.pop()
+            a = both
+            i = 0u64
+            continue
+        }
+        i += 1u64
+    }
+    b.dirty.push(a)
 }
 
-/// The screen area `s` covers, with room for its thickness and soft edge.
-priv fn cover(b: Board, s: Shape) -> Area {
-    let p = to_screen(b, Pt { x: s.x0, y: s.y0 })
-    let q = to_screen(b, Pt { x: s.x1, y: s.y1 })
-    grown(Area { x0: p.x, y0: p.y, x1: q.x, y1: q.y }, high(s.r * scale(b), 0.6) + 2.0)
+pub fn Board.touch_all(mut b: Board) {
+    b.dirty.clear()
+    if b.w > 0.0 && b.h > 0.0 { b.dirty.push(Area { x0: 0.0, y0: 0.0, x1: b.w, y1: b.h }) }
 }
 
-priv fn touch_shape(mut b: Board, s: Shape) { touch(mut b, cover(b, s)) }
+/// The screen area `s` covers, with room for soft edges, and for handles while it is picked.
+priv fn cover(b: Board, s: Shape) -> Area { grown(screen_area(b, s.bounds), if s.on { 14.0 * b.k } else { 3.0 }) }
 
-priv fn measure(mut s: Shape) {
-    if s.pts.len() == 0u64 { return }
-    let p = s.pts[0]
-    s.x0 = p.x
-    s.x1 = p.x
-    s.y0 = p.y
-    s.y1 = p.y
-    for i in 1..s.pts.len() {
-        let q = s.pts[i]
-        s.x0 = low(s.x0, q.x)
-        s.x1 = high(s.x1, q.x)
-        s.y0 = low(s.y0, q.y)
-        s.y1 = high(s.y1, q.y)
+priv fn touch_at(mut b: Board, i: u64) {
+    let area = cover(b, b.shapes[i])
+    touch(mut b, area)
+}
+
+/// Redraws everything picked, with the box and handles around it.
+priv fn touch_picked(mut b: Board) {
+    let box = picked_box(b)
+    if box.x1 > box.x0 || box.y1 > box.y0 {
+        let area = grown(screen_area(b, box), 14.0 * b.k)
+        touch(mut b, area)
     }
 }
 
-// ---- Drawing tools ----
+/// Rebuilds shape `i` after a change, redrawing where it was and where it is.
+priv fn remake(mut b: Board, i: u64) {
+    touch_at(mut b, i)
+    build(mut b.shapes[i], b.glyphs)
+    touch_at(mut b, i)
+}
 
-priv fn curve(mut out: Vec<Pt>, a: Pt, c: Pt, z: Pt, steps: u64) {
-    for i in 1..=steps {
-        let t = i.to_f32() / steps.to_f32()
-        let u = 1.0 - t
-        out.push(Pt { x: u * u * a.x + 2.0 * u * t * c.x + t * t * z.x, y: u * u * a.y + 2.0 * u * t * c.y + t * t * z.y })
+priv fn find(b: Board, id: u32) -> Option<u64> {
+    if id == 0u32 { return .None }
+    for i in 0..b.shapes.len() { if b.shapes[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn new_id(mut b: Board) -> u32 {
+    let id = b.next_id
+    b.next_id += 1u32
+    id
+}
+
+// ---- Pen ----
+
+/// How many points on each side the wide and the fine smoothing look at.
+priv const WIDE: u64 = 32
+priv const FINE: u64 = 6
+
+/// Starts a pen stroke at `at`.
+priv fn ink_down(mut b: Board, at: Pt) {
+    b.raw.clear()
+    b.raw_press.clear()
+    b.ironed = [at]
+    b.speed = 0.0
+    b.clock = b.now
+    b.raw.push(at)
+    let first = if b.pressure >= 0.0 { b.pressure } else { 0.5 }
+    b.raw_press.push(first)
+    b.live.pts = [at]
+    b.live.press = [first]
+}
+
+/// The average of the points of `v` around `i`, each counting less with distance. Looks equally far
+/// both ways, so the ends stay where they are and nothing is dragged along behind the pen.
+priv fn averaged(v: Vec<Pt>, i: u64, most: u64, sigma: f32) -> Pt {
+    let reach = std.num.min(most, std.num.min(i, v.len() - 1u64 - i))
+    let p = v[i]
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let sum: f32 = 1.0
+    for j in 1..=reach {
+        let a = v[i - j]
+        let b = v[i + j]
+        // Both sides share one weight, or an uneven pace would pull the point along the line.
+        let d = high(apart(p, a), apart(p, b)) / sigma
+        if d > 2.6 { break }
+        let weight = std.f32.exp(-d * d)
+        x += (a.x + b.x - 2.0 * p.x) * weight
+        y += (a.y + b.y - 2.0 * p.y) * weight
+        sum += 2.0 * weight
+    }
+    Pt { x: p.x + x / sum, y: p.y + y / sum }
+}
+
+/// Adds a pen position. The stroke always ends exactly under the pen: only points already passed
+/// are smoothed. Mouse positions are whole pixels, which would show as tiny steps, so a wide
+/// average irons those out, but it may only move a point about a pixel: corners stay corners.
+priv fn ink_to(mut b: Board, at: Pt) {
+    let n = b.raw.len()
+    let px = scale(b)
+    let last = b.raw[n - 1u64]
+    let gone = apart(at, last) * px
+    if gone < 0.05 { return }
+    let was = b.raw_press[n - 1u64]
+    let press = if b.pressure >= 0.0 { was + (b.pressure - was) * 0.5 } else {
+        // A mouse has no pressure, so let speed stand in for it: slow is heavy, fast is light.
+        let took = limit((b.now - b.clock).to_f32(), 0.0, 60.0)
+        let speed = if took > 0.0 { gone / b.k / took } else { b.speed }
+        let part = limit(gone / b.k / 24.0, 0.02, 0.4)
+        b.speed += (low(speed, 6.0) - b.speed) * part
+        was + (limit(0.66 - b.speed * 0.13, 0.24, 0.66) - was) * part
+    }
+    b.clock = b.now
+    // Points closer than a pixel only carry the jitter of whole-pixel mouse positions, so the
+    // newest point keeps moving until it is far enough from the one before.
+    if n >= 2u64 && apart(at, b.raw[n - 2u64]) * px < 0.9 {
+        b.raw[n - 1u64] = at
+        b.raw_press[n - 1u64] = press
+    } else {
+        b.raw.push(at)
+        b.raw_press.push(press)
+        b.live.pts.push(at)
+        b.live.press.push(press)
+    }
+    let count = b.raw.len()
+    let unit = b.k / px
+    for i in (if count > WIDE + 2u64 { count - WIDE - 2u64 } else { 0u64 })..count {
+        let p = b.raw[i]
+        let q = averaged(b.raw, i, WIDE, 10.0 * unit)
+        let far = apart(p, q) / (1.15 * unit)
+        let part = 1.0 / (1.0 + far * far).sqrt()
+        let fresh = Pt { x: p.x + (q.x - p.x) * part, y: p.y + (q.y - p.y) * part }
+        if i < b.ironed.len() { b.ironed[i] = fresh } else { b.ironed.push(fresh) }
+    }
+    for i in (if count > WIDE + FINE + 2u64 { count - WIDE - FINE - 2u64 } else { 0u64 })..count {
+        b.live.pts[i] = averaged(b.ironed, i, FINE, 3.0 * unit)
+        let reach = std.num.min(FINE, std.num.min(i, count - 1u64 - i))
+        let f: f32 = 0.0
+        for j in i - reach..=i + reach { f += b.raw_press[j] }
+        b.live.press[i] = f / (2u64 * reach + 1u64).to_f32()
     }
 }
 
-/// A rectangle with softly rounded corners between two opposite corners.
-pub fn rectangle(a: Pt, z: Pt) -> Shape {
-    let x0 = low(a.x, z.x)
-    let x1 = high(a.x, z.x)
-    let y0 = low(a.y, z.y)
-    let y1 = high(a.y, z.y)
-    let r = low(low(x1 - x0, y1 - y0) * 0.25, 14.0)
-    let pts: Vec<Pt> = [Pt { x: x0 + r, y: y0 }, Pt { x: x1 - r, y: y0 }]
-    curve(mut pts, Pt { x: x1 - r, y: y0 }, Pt { x: x1, y: y0 }, Pt { x: x1, y: y0 + r }, 6u64)
-    pts.push(Pt { x: x1, y: y1 - r })
-    curve(mut pts, Pt { x: x1, y: y1 - r }, Pt { x: x1, y: y1 }, Pt { x: x1 - r, y: y1 }, 6u64)
-    pts.push(Pt { x: x0 + r, y: y1 })
-    curve(mut pts, Pt { x: x0 + r, y: y1 }, Pt { x: x0, y: y1 }, Pt { x: x0, y: y1 - r }, 6u64)
-    pts.push(Pt { x: x0, y: y0 + r })
-    curve(mut pts, Pt { x: x0, y: y0 + r }, Pt { x: x0, y: y0 }, Pt { x: x0 + r, y: y0 }, 6u64)
-    let s = Shape { pts, ink: INK }
-    measure(mut s)
-    s
+/// The screen area where the stroke may have changed when its newest point moved.
+priv fn wet(b: Board) -> Area {
+    let n = b.live.pts.len()
+    if n == 0u64 { return Area {} }
+    let r = thickness(b.live.kind, b.live.style.size)
+    // Room for the thinning tip, whose length grows with short strokes, and the smoothing.
+    let most = (r * 4.0 + 3.0) * 4.0 + 12.0 / b.zoom
+    let area = around(b.live.pts[n - 1u64], 0.01)
+    let gone: f32 = 0.0
+    let i = n - 1u64
+    while i > 0u64 && (gone < most || i + WIDE + FINE + 6u64 > n) {
+        gone += apart(b.live.pts[i], b.live.pts[i - 1u64])
+        i -= 1u64
+        area = joined(area, around(b.live.pts[i], 0.01))
+    }
+    // The curve can swing slightly outside its points.
+    let swing = 0.15 * high(area.x1 - area.x0, area.y1 - area.y0)
+    grown(screen_area(b, grown(area, r * 1.3 + low(swing, 12.0 / b.zoom))), 3.0)
 }
 
-priv fn begin(mut b: Board, p: Pt) {
-    let at = b.to_board(p)
-    // The first stroke replaces the welcome hint.
+// ---- Drawing shapes ----
+
+priv fn begin(mut b: Board, kind: Kind, at: Pt) {
+    unpick(mut b)
     if b.shapes.len() == 0u64 { b.touch_all() }
     b.drag = .Draw
-    b.from = at
-    b.last = at
-    b.bend = at
-    b.live = Shape { pts: [at], ink: INK, x0: at.x, y0: at.y, x1: at.x, y1: at.y }
+    b.target = 0u32
+    let id = new_id(mut b)
+    let seed = id.wrapping_mul(7919u32) ^ (b.edits & 0xFFFFu64).to_u32()
+    b.live = Shape { id, kind, style: b.style, seed, a: at, z: at }
+    if !kind.closed() { b.live.style.fill = 0u32 }
+    if kind.inked() {
+        b.live.style.line = 0u32
+        ink_down(mut b, at)
+    }
+    if kind == .Arrow {
+        b.live.from = bind_at(b, at, 0u32)
+        b.target = b.live.from.id
+        touch_target(mut b)
+    }
+    build(mut b.live, b.glyphs)
     let area = cover(b, b.live)
     touch(mut b, area)
 }
 
-priv fn extend(mut b: Board, p: Pt) {
-    let at = b.to_board(p)
-    if b.tool == .Rect {
-        let was = cover(b, b.live)
-        b.live = rectangle(b.from, at)
-        let now = cover(b, b.live)
+/// Snaps the line from `a` to `z` to steps of 15 degrees.
+priv fn squared(a: Pt, z: Pt) -> Pt {
+    let len = apart(a, z)
+    let step: f32 = 0.2617994
+    let turn = std.f32.round(std.f32.atan2(z.y - a.y, z.x - a.x) / step) * step
+    Pt { x: a.x + std.f32.cos(turn) * len, y: a.y + std.f32.sin(turn) * len }
+}
+
+priv fn extend(mut b: Board, at: Pt) {
+    if b.live.kind.inked() {
+        let was = wet(b)
+        ink_to(mut b, at)
+        b.live.path.clear()
+        let r = thickness(b.live.kind, b.live.style.size)
+        flow(mut b.live.path, b.live.pts, b.live.press, r, b.live.kind == .Marker)
         touch(mut b, was)
+        let now = wet(b)
         touch(mut b, now)
-        b.last = at
+        // Grow the bounds that decide whether the stroke is drawn at all.
+        let p = Area { x0: b.cam.x + low(was.x0, now.x0) / scale(b), y0: b.cam.y + low(was.y0, now.y0) / scale(b), x1: b.cam.x + high(was.x1, now.x1) / scale(b), y1: b.cam.y + high(was.y1, now.y1) / scale(b) }
+        b.live.bounds = joined(b.live.bounds, p)
         return
     }
-    let gap = high((at.x - b.last.x).abs(), (at.y - b.last.y).abs()) * scale(b)
-    if gap < 0.5 { return }
-    // Smooth the line by curving between the midpoints of the raw mouse positions.
-    let to = Pt { x: (b.last.x + at.x) * 0.5, y: (b.last.y + at.y) * 0.5 }
-    let steps = low(1.0 + gap / 4.0, 16.0).to_u64()
-    let bend = b.bend
-    let last = b.last
-    curve(mut b.live.pts, bend, last, to, steps)
-    let part = Shape { pts: [bend, last, at], r: b.live.r }
-    measure(mut part)
-    b.live.x0 = low(b.live.x0, part.x0)
-    b.live.y0 = low(b.live.y0, part.y0)
-    b.live.x1 = high(b.live.x1, part.x1)
-    b.live.y1 = high(b.live.y1, part.y1)
-    let area = cover(b, part)
-    touch(mut b, area)
-    b.bend = to
-    b.last = at
+    let was = cover(b, b.live)
+    touch(mut b, was)
+    if b.live.kind.straight() {
+        b.live.z = if b.shift { squared(b.from, at) } else { at }
+        if b.live.kind == .Arrow { aim(mut b, at) }
+    } else {
+        let z = at
+        if b.shift {
+            let side = high((at.x - b.from.x).abs(), (at.y - b.from.y).abs())
+            z = Pt { x: b.from.x + (if at.x < b.from.x { -side } else { side }), y: b.from.y + (if at.y < b.from.y { -side } else { side }) }
+        }
+        // Alt draws outwards from the middle.
+        let a = if b.alt { Pt { x: 2.0 * b.from.x - z.x, y: 2.0 * b.from.y - z.y } } else { b.from }
+        b.live.a = Pt { x: low(a.x, z.x), y: low(a.y, z.y) }
+        b.live.z = Pt { x: high(a.x, z.x), y: high(a.y, z.y) }
+    }
+    build(mut b.live, b.glyphs)
+    let now = cover(b, b.live)
+    touch(mut b, now)
 }
 
 priv fn finish(mut b: Board) {
     b.drag = .None
+    touch_target(mut b)
+    b.target = 0u32
     let s = std.mem.replace(mut b.live, Shape {})
-    if b.tool == .Rect {
+    let stay = s.kind.inked()
+    // Ignore an accidental click. A dot from a pen is on purpose.
+    if !stay && high((s.z.x - s.a.x).abs(), (s.z.y - s.a.y).abs()) * scale(b) < 4.0 * b.k {
         let area = cover(b, s)
         touch(mut b, area)
-        // Ignore an accidental click.
-        if high(s.x1 - s.x0, s.y1 - s.y0) * scale(b) < 3.0 {
-            if b.shapes.len() == 0u64 { b.touch_all() }
-            return
-        }
-    } else {
-        s.pts.push(b.last)
-        // While drawing, the bounds also covered the raw mouse positions around the curve.
-        measure(mut s)
+        if b.shapes.len() == 0u64 { b.touch_all() }
+        return
     }
-    b.shapes.push(s)
-    b.undone.clear()
-    b.edits += 1u64
-    touch_bars(mut b)
-}
-
-priv fn cancel(mut b: Board) {
-    if b.drag == .Draw {
-        b.live = Shape {}
-        b.touch_all()
-    }
-    b.drag = .None
-}
-
-pub fn Board.undo(mut b: Board) {
-    if b.drag == .Draw { cancel(mut b); return }
-    if b.shapes.len() == 0u64 { return }
-    let s = b.shapes.pop() ?? Shape {}
+    build(mut s, b.glyphs)
     let area = cover(b, s)
     touch(mut b, area)
-    b.undone.push(s)
-    b.edits += 1u64
+    let at = b.shapes.len()
+    record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
+    b.shapes.push(s)
+    if !stay {
+        b.shapes[at].on = true
+        b.tool = .Select
+        touch_picked(mut b)
+    }
     touch_bars(mut b)
-    if b.shapes.len() == 0u64 { b.touch_all() }
 }
 
-pub fn Board.redo(mut b: Board) {
-    if b.drag == .Draw || b.undone.len() == 0u64 { return }
-    let s = b.undone.pop() ?? Shape {}
-    let area = cover(b, s)
-    touch(mut b, area)
-    b.shapes.push(s)
-    b.edits += 1u64
-    touch_bars(mut b)
-    if b.shapes.len() == 1u64 { b.touch_all() }
+// ---- Arrows that stick to shapes ----
+
+/// The topmost shape, other than `not`, that an arrow ending at `p` would stick to.
+priv fn bind_at(b: Board, p: Pt, not: u32) -> Bind {
+    let slack = 9.0 / b.zoom
+    let i = b.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        let s = b.shapes[i]
+        if s.id == not || s.id == 0u32 || !(s.kind.closed() || s.kind == .Text) { continue }
+        if !inside(grown(s.bounds, slack), p) || touches(s, p, slack) == 0u64 { continue }
+        let mx = (s.a.x + s.z.x) * 0.5
+        let my = (s.a.y + s.z.y) * 0.5
+        // Aim somewhat inside, so the arrow still points at the shape from any side.
+        let u = limit((p.x - mx) / high((s.z.x - s.a.x) * 0.5, 0.01), -1.0, 1.0) * 0.55
+        let v = limit((p.y - my) / high((s.z.y - s.a.y) * 0.5, 0.01), -1.0, 1.0) * 0.55
+        return Bind { id: s.id, u, v }
+    }
+    Bind {}
+}
+
+/// Where the end `bind` aims, or `loose` when it follows nothing.
+priv fn aim_point(b: Board, bind: Bind, loose: Pt) -> Pt {
+    let .Some(i) = find(b, bind.id) else { return loose }
+    let s = b.shapes[i]
+    Pt { x: (s.a.x + s.z.x) * 0.5 + (s.z.x - s.a.x) * 0.5 * bind.u, y: (s.a.y + s.z.y) * 0.5 + (s.z.y - s.a.y) * 0.5 * bind.v }
+}
+
+priv fn stop_at(b: Board, bind: Bind, far: Pt, near: Pt, gap: f32) -> Pt {
+    let .Some(i) = find(b, bind.id) else { return near }
+    let s = b.shapes[i]
+    if s.kind == .Text {
+        let c = grown(Area { x0: s.a.x, y0: s.a.y, x1: s.z.x, y1: s.z.y }, 2.0)
+        return landing([Pt { x: c.x0, y: c.y0 }, Pt { x: c.x1, y: c.y0 }, Pt { x: c.x1, y: c.y1 }, Pt { x: c.x0, y: c.y1 }].to_vec(), far, near, gap) ?? near
+    }
+    landing(s.area, far, near, gap) ?? near
+}
+
+/// The ends of an arrow, moved to the edges of the shapes it sticks to.
+priv fn settled(b: Board, s: Shape) -> (Pt, Pt) {
+    let a = aim_point(b, s.from, s.a)
+    let z = aim_point(b, s.to, s.z)
+    let c = if s.bow == 0.0 { (z, a) } else { (elbow(a, z, s.bow), elbow(a, z, s.bow)) }
+    let gap = 5.0 + thickness(s.kind, s.style.size)
+    (stop_at(b, s.from, c.0, a, gap), stop_at(b, s.to, c.1, z, gap))
+}
+
+/// Points the arrow being drawn at `at`, sticking to the shape there.
+priv fn aim(mut b: Board, at: Pt) {
+    let to = bind_at(b, at, b.live.from.id)
+    b.live.to = to
+    if to.id != b.target {
+        touch_target(mut b)
+        b.target = to.id
+        touch_target(mut b)
+    }
+    b.live.a = b.from
+    let ends = settled(b, b.live)
+    b.live.a = ends.0
+    b.live.z = ends.1
+}
+
+priv fn touch_target(mut b: Board) {
+    if find(b, b.target) is .Some(i) {
+        let area = grown(cover(b, b.shapes[i]), 8.0 * b.k)
+        touch(mut b, area)
+    }
+}
+
+/// Moves arrows along with the shapes they stick to.
+priv fn follow(mut b: Board) {
+    for i in 0..b.shapes.len() {
+        if b.shapes[i].kind != .Arrow || (b.shapes[i].from.id == 0u32 && b.shapes[i].to.id == 0u32) { continue }
+        let ends = settled(b, b.shapes[i])
+        if ends.0.x == b.shapes[i].a.x && ends.0.y == b.shapes[i].a.y && ends.1.x == b.shapes[i].z.x && ends.1.y == b.shapes[i].z.y { continue }
+        touch_at(mut b, i)
+        b.shapes[i].a = ends.0
+        b.shapes[i].z = ends.1
+        build(mut b.shapes[i], b.glyphs)
+        touch_at(mut b, i)
+    }
 }
 
 // ---- View ----
@@ -270,7 +467,7 @@ pub fn Board.redo(mut b: Board) {
 pub fn Board.zoom_at(mut b: Board, p: Pt, to: f32) {
     if b.drag == .Draw { return }
     let still = b.to_board(p)
-    b.zoom = high(0.1, low(20.0, to))
+    b.zoom = limit(to, 0.1, 20.0)
     b.edits += 1u64
     b.cam = Pt { x: still.x - p.x / scale(b), y: still.y - p.y / scale(b) }
     b.touch_all()
@@ -285,226 +482,364 @@ pub fn Board.pan(mut b: Board, dx: f32, dy: f32) {
 
 pub fn Board.percent_now(b: Board) -> u64 { (b.zoom * 100.0 + 0.5).to_u64() }
 
+/// Eases the zoom to `to` over the next few frames.
+priv fn glide_to(mut b: Board, p: Pt, to: f32) {
+    if b.drag == .Draw { return }
+    b.glide_zoom = limit(to, 0.1, 20.0)
+    b.glide_at = p
+}
+
+/// Whether the view is still moving by itself, so `step` should be called every frame.
+pub fn Board.gliding(b: Board) -> bool { b.glide_zoom > 0.0 || b.glide.x != 0.0 || b.glide.y != 0.0 }
+
+/// Moves an easing view on by `ms` milliseconds.
+pub fn Board.step(mut b: Board, ms: f32) {
+    let part = 1.0 - std.f32.exp(-limit(ms, 1.0, 100.0) / 38.0)
+    if b.glide_zoom > 0.0 {
+        let to = b.glide_zoom
+        let next = b.zoom + (to - b.zoom) * part
+        if (next / to - 1.0).abs() < 0.002 {
+            next = to
+            b.glide_zoom = 0.0
+        }
+        let p = b.glide_at
+        b.zoom_at(p, next)
+    }
+    if b.glide.x != 0.0 || b.glide.y != 0.0 {
+        let d = Pt { x: b.glide.x * part, y: b.glide.y * part }
+        if b.glide.x.abs() + b.glide.y.abs() < 0.6 { d = b.glide }
+        b.glide = Pt { x: b.glide.x - d.x, y: b.glide.y - d.y }
+        b.pan(d.x, d.y)
+    }
+}
+
 pub fn Board.resize(mut b: Board, w: f32, h: f32) {
     b.w = w
     b.h = h
     b.touch_all()
 }
 
-// ---- Input ----
-
-priv fn choose(mut b: Board, t: Tool) {
-    if b.drag == .Draw { return }
-    b.tool = t
+/// Shows everything that has been drawn.
+priv fn zoom_to_fit(mut b: Board) {
+    let all = Area {}
+    for i in 0..b.shapes.len() { all = joined(all, b.shapes[i].bounds) }
+    if all.x1 <= all.x0 || all.y1 <= all.y0 { return }
+    b.glide_zoom = 0.0
+    b.zoom = limit(low((b.w / b.k - 120.0) / (all.x1 - all.x0), (b.h / b.k - 190.0) / (all.y1 - all.y0)), 0.1, 2.0)
+    b.cam = Pt { x: (all.x0 + all.x1) * 0.5 - b.w * 0.5 / scale(b), y: (all.y0 + all.y1) * 0.5 - b.h * 0.5 / scale(b) }
     b.edits += 1u64
-    touch_bars(mut b)
+    b.touch_all()
 }
 
-priv fn press(mut b: Board, i: u64) {
-    let middle = Pt { x: (b.w * 0.5).floor(), y: (b.h * 0.5).floor() }
-    let zoom = b.zoom
-    match i {
-        0 => choose(mut b, .Hand)
-        1 => choose(mut b, .Pen)
-        2 => choose(mut b, .Rect)
-        3 => b.undo()
-        4 => b.redo()
-        5 => b.zoom_at(middle, zoom / 1.2)
-        6 => b.zoom_at(middle, 1.0)
-        7 => b.zoom_at(middle, zoom * 1.2)
-        _ => {}
+// ---- Mouse and pen ----
+
+/// A mouse button or pen went down. `grab` pans whatever the tool: middle button, or Space held.
+pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
+    b.mouse = p
+    hide_tip(mut b)
+    if b.drag != .None { return }
+    b.glide_zoom = 0.0
+    b.glide = Pt {}
+    let i = hit(b, p)
+    if i != 0u64 && !grab { press(mut b, i); return }
+    close_more(mut b)
+    let at = b.to_board(p)
+    b.from = at
+    b.last = at
+    b.slid = Pt {}
+    b.strayed = false
+    if grab { b.drag = .Pan; return }
+    if b.editing != 0u32 {
+        if find(b, b.editing) is .Some(e) && inside(grown(b.shapes[e].bounds, 4.0 / b.zoom), at) {
+            b.caret = nearest_letter(b, e, at)
+            if !b.shift { b.anchor = b.caret }
+            b.drag = .Caret
+            touch_at(mut b, e)
+            return
+        }
+        stop_typing(mut b)
+    }
+    match b.tool {
+        .Hand => b.drag = .Pan
+        .Select => pick_down(mut b, p, at)
+        .Eraser => {
+            b.drag = .Erase
+            erase_at(mut b, at)
+        }
+        .Draw { kind } => if kind == .Text { write_at(mut b, at) } else { begin(mut b, kind, at) }
     }
 }
 
-/// A mouse button went down. `grab` pans whatever the tool: middle button, or Space held.
-pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
-    b.mouse = p
+/// Turns a pen over to its eraser end, or back.
+pub fn Board.flip(mut b: Board, over: bool) {
     if b.drag != .None { return }
-    let i = hit(b, p)
-    if i <= BUTTONS { press(mut b, i); return }
-    if grab || b.tool == .Hand { b.drag = .Pan } else { begin(mut b, p) }
+    if over {
+        if b.flipped.is_none() && b.tool != .Eraser {
+            b.flipped = .Some(b.tool)
+            choose(mut b, .Eraser)
+        }
+    } else if b.flipped is .Some(t) {
+        b.flipped = .None
+        choose(mut b, t)
+    }
+}
+
+/// A mouse position with its time in milliseconds.
+@derive(Copy, Eq, Show)
+pub struct Trail { x: i32 = 0, y: i32 = 0, time: u32 = 0 }
+
+/// The positions in `trail` (newest first, the first being the current one) that came after
+/// `last`, oldest first and without the current one. Windows skips these in its messages.
+pub fn unseen(trail: [Trail], last: Trail) -> Vec<Trail> {
+    let out: Vec<Trail> = []
+    for i in 1..trail.len() {
+        let t = trail[i]
+        // Older, or a stretch from before the button went down.
+        if t.time < last.time || (t.time == last.time && t.x == last.x && t.y == last.y) || t.time > trail[0].time { break }
+        out.push(t)
+    }
+    out.reverse()
+    out
+}
+
+/// The second click of a double click.
+pub fn Board.double(mut b: Board, p: Pt) {
+    if b.tool == .Select && b.drag == .None && hit(b, p) == 0u64 {
+        if b.editing != 0u32 {
+            // Select the word, or here simply everything.
+            b.key(0x41u64, true, false)
+            return
+        }
+        write_at(mut b, b.to_board(p))
+        return
+    }
+    b.down(p, false)
 }
 
 pub fn Board.moved(mut b: Board, p: Pt) {
     let was = b.mouse
     b.mouse = p
+    let at = b.to_board(p)
+    if apart(at, b.from) * scale(b) > 3.0 * b.k { b.strayed = true }
     match b.drag {
         .Pan => b.pan(p.x - was.x, p.y - was.y)
-        .Draw => extend(mut b, p)
+        .Draw => extend(mut b, at)
+        .Move => if b.strayed { move_to(mut b, at) }
+        .Size { edges } => size_to(mut b, edges, at)
+        .End { which } => end_to(mut b, which, at)
+        .Lasso => lasso_to(mut b, at)
+        .Erase => {
+            let steps = limit(apart(b.last, at) * scale(b) / (4.0 * b.k), 1.0, 400.0).to_u64()
+            let from = b.last
+            for i in 1..=steps { erase_at(mut b, between(from, at, i.to_f32() / steps.to_f32())) }
+        }
+        .Caret => if find(b, b.editing) is .Some(e) {
+            b.caret = nearest_letter(b, e, at)
+            touch_at(mut b, e)
+        }
         .None => {
             let i = hit(b, p)
             if i != b.hover {
+                touch_tip(mut b)
+                touch_button(mut b, b.hover)
+                touch_button(mut b, i)
                 b.hover = i
-                touch_bars(mut b)
+                b.tip = false
+                b.known = false
             }
         }
     }
+    b.last = at
 }
 
-pub fn Board.up(mut b: Board) { if b.drag == .Draw { finish(mut b) } else { b.drag = .None } }
+pub fn Board.up(mut b: Board) {
+    let drag = b.drag
+    match drag {
+        .Draw => finish(mut b)
+        .Move => {
+            b.drag = .None
+            settle_changes(mut b)
+        }
+        .Size { .. } => {
+            b.drag = .None
+            settle_changes(mut b)
+        }
+        .End { .. } => {
+            b.drag = .None
+            touch_target(mut b)
+            b.target = 0u32
+            settle_changes(mut b)
+        }
+        .Lasso => {
+            touch_lasso(mut b)
+            b.drag = .None
+            // A click inside an unfilled shape picks it; only a drag there draws a lasso.
+            if !b.strayed && shape_at(b, b.from, 1u64) is .Some(i) { pick(mut b, i) }
+            touch_picked(mut b)
+            touch_bars(mut b)
+        }
+        .Erase => {
+            b.drag = .None
+            erase_marked(mut b)
+        }
+        _ => b.drag = .None
+    }
+}
 
+/// Gives up on the current drag, putting everything back.
+priv fn cancel(mut b: Board) {
+    match b.drag {
+        .Draw => b.live = Shape {}
+        .Lasso => {}
+        .Erase => for i in 0..b.shapes.len() { b.shapes[i].fading = false }
+        _ => put_back(mut b)
+    }
+    b.target = 0u32
+    b.drag = .None
+    b.touch_all()
+}
+
+/// The mouse left the window.
 pub fn Board.left(mut b: Board) {
-    if b.hover != 99u64 {
-        b.hover = 99u64
-        touch_bars(mut b)
+    if b.hover != 0u64 {
+        touch_tip(mut b)
+        touch_button(mut b, b.hover)
+        b.hover = 0u64
+        b.tip = false
     }
 }
 
 pub fn Board.busy(b: Board) -> bool { b.drag != .None }
 
-/// Scrolls by `delta` (120 is one notch of a wheel).
+/// Scrolls by `delta` (120 is one notch of a wheel). Whole notches glide; touchpads, which send
+/// many small steps, are followed directly.
 pub fn Board.wheel(mut b: Board, p: Pt, delta: f32, sideways: bool, zooming: bool) {
+    let notch = delta.abs() >= 100.0
     if zooming {
-        let by = 1.0 + delta.abs() / 120.0 * 0.12
-        let zoom = b.zoom
-        b.zoom_at(p, if delta > 0.0 { zoom * by } else { zoom / by })
-    } else if sideways {
-        b.pan(delta * 0.6 * b.k, 0.0)
-    } else {
-        b.pan(0.0, delta * 0.6 * b.k)
+        let by = 1.0 + delta.abs() / 120.0 * 0.15
+        let from = if b.glide_zoom > 0.0 { b.glide_zoom } else { b.zoom }
+        let to = if delta > 0.0 { from * by } else { from / by }
+        if notch { glide_to(mut b, p, to) } else { b.zoom_at(p, to) }
+        return
     }
+    let d = delta * 0.7 * b.k
+    let x = if sideways { d } else { 0.0 }
+    let y = if sideways { 0.0 } else { d }
+    if notch { b.glide = Pt { x: b.glide.x + x, y: b.glide.y + y } } else { b.pan(x, y) }
+}
+
+// ---- Keyboard ----
+
+priv fn choose(mut b: Board, t: Tool) {
+    if b.drag != .None { return }
+    stop_typing(mut b)
+    if t != .Select { unpick(mut b) }
+    touch_bars(mut b)
+    b.tool = t
+    if t is .Draw { kind } && extra_index(kind) != 99u64 { b.extra = kind }
+    b.edits += 1u64
+    touch_bars(mut b)
 }
 
 /// `code` is a Windows virtual key; letters and digits match their upper-case ASCII.
 pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
+    hide_tip(mut b)
+    if code == 0x1Bu64 {
+        if b.drag != .None { cancel(mut b) } else if b.more { close_more(mut b) } else if b.editing != 0u32 { stop_typing(mut b) } else { unpick(mut b); choose(mut b, .Select) }
+        return
+    }
+    if b.drag != .None { return }
+    if b.editing != 0u32 && typing_key(mut b, code, ctrl, shift) { return }
+    let middle = Pt { x: (b.w * 0.5).floor(), y: (b.h * 0.5).floor() }
+    let aimed = if b.glide_zoom > 0.0 { b.glide_zoom } else { b.zoom }
     if ctrl {
         match code {
             0x5A => if shift { b.redo() } else { b.undo() }
             0x59 => b.redo()
-            0x30 => press(mut b, 6u64)
-            0xBB => press(mut b, 7u64)
-            0xBD => press(mut b, 5u64)
+            0x30 => glide_to(mut b, middle, 1.0)
+            0xBB => glide_to(mut b, middle, aimed * 1.25)
+            0xBD => glide_to(mut b, middle, aimed / 1.25)
+            0x41 => pick_all(mut b)
+            0x44 => duplicate(mut b)
+            0x47 => if shift { ungroup(mut b) } else { make_group(mut b) }
+            0xDB => restack(mut b, false)
+            0xDD => restack(mut b, true)
             _ => {}
         }
         return
     }
+    let step: f32 = if shift { 10.0 } else { 1.0 }
     match code {
-        0x31 => choose(mut b, .Hand)
+        0x31 => if shift { zoom_to_fit(mut b) } else { choose(mut b, .Select) }
+        0x56 => choose(mut b, .Select)
         0x48 => choose(mut b, .Hand)
-        0x32 => choose(mut b, .Pen)
-        0x50 => choose(mut b, .Pen)
-        0x33 => choose(mut b, .Rect)
-        0x52 => choose(mut b, .Rect)
-        0x1B => cancel(mut b)
+        0x32 => choose(mut b, Tool.Draw { kind: Kind.Rect })
+        0x52 => choose(mut b, Tool.Draw { kind: Kind.Rect })
+        0x33 => choose(mut b, Tool.Draw { kind: Kind.Diamond })
+        0x44 => choose(mut b, Tool.Draw { kind: Kind.Diamond })
+        0x34 => choose(mut b, Tool.Draw { kind: Kind.Ellipse })
+        0x4F => choose(mut b, Tool.Draw { kind: Kind.Ellipse })
+        0x35 => choose(mut b, Tool.Draw { kind: Kind.Arrow })
+        0x41 => choose(mut b, Tool.Draw { kind: Kind.Arrow })
+        0x36 => choose(mut b, Tool.Draw { kind: Kind.Line })
+        0x4C => choose(mut b, Tool.Draw { kind: Kind.Line })
+        0x37 => choose(mut b, Tool.Draw { kind: Kind.Pen })
+        0x50 => choose(mut b, Tool.Draw { kind: Kind.Pen })
+        0x38 => choose(mut b, Tool.Draw { kind: Kind.Text })
+        0x54 => choose(mut b, Tool.Draw { kind: Kind.Text })
+        0x4D => choose(mut b, Tool.Draw { kind: Kind.Marker })
+        0x39 => choose(mut b, Tool.Draw { kind: Kind.Marker })
+        0x30 => choose(mut b, .Eraser)
+        0x45 => choose(mut b, .Eraser)
+        0x53 => press(mut b, MORE)
+        0x47 => press(mut b, GRID)
+        0x2E => b.erase_picked()
+        0x08 => b.erase_picked()
+        0x25 => nudge(mut b, -step, 0.0)
+        0x27 => nudge(mut b, step, 0.0)
+        0x26 => nudge(mut b, 0.0, -step)
+        0x28 => nudge(mut b, 0.0, step)
+        0x0D => if only_picked(b) is .Some(i) { edit_text(mut b, i) }
+        0xDB => restack(mut b, false)
+        0xDD => restack(mut b, true)
         _ => {}
     }
 }
 
-/// The pointer to show at the last mouse position: 0 arrow, 1 crosshair, 2 hand.
+/// The pointer to show at the last mouse position: 0 arrow, 1 crosshair, 2 hand, 3 move,
+/// 4 to 7 resize (falling, rising, sideways, upright), 8 text.
 pub fn Board.pointer(b: Board, space: bool) -> u64 {
-    if b.drag == .Pan { return 2u64 }
-    if b.drag == .Draw { return 1u64 }
+    match b.drag {
+        .Pan => { return 2u64 }
+        .Draw => { return 1u64 }
+        .Move => { return 3u64 }
+        .Size { edges } => { return edge_pointer(edges) }
+        .End { .. } => { return 1u64 }
+        .Caret => { return 8u64 }
+        _ => {}
+    }
     let i = hit(b, b.mouse)
-    if i < BUTTONS { return 2u64 }
-    if i == BUTTONS { return 0u64 }
-    if space || b.tool == .Hand { 2u64 } else { 1u64 }
-}
-
-// ---- Painting ----
-
-priv fn add_shape(b: Board, s: Shape, a: Area, tail: bool, mut out: Vec<ink.Seg>) {
-    let c = cover(b, s)
-    if c.x1 < a.x0 || c.x0 > a.x1 || c.y1 < a.y0 || c.y0 > a.y1 || s.pts.len() == 0u64 { return }
-    let r = high(s.r * scale(b), 0.6)
-    let reach = r + 2.0
-    let p = to_screen(b, s.pts[0])
-    let start = out.len()
-    let n = s.pts.len() + (if tail { 1u64 } else { 0u64 })
-    for i in 1..n {
-        let q = to_screen(b, if i < s.pts.len() { s.pts[i] } else { b.last })
-        // Points that land on the same pixel spot add nothing, except for a lone dot.
-        if n > 2u64 && i + 1u64 < n && (q.x - p.x).abs() + (q.y - p.y).abs() < 0.25 { continue }
-        let off_x = high(p.x, q.x) + reach < a.x0 || low(p.x, q.x) - reach > a.x1
-        let off_y = high(p.y, q.y) + reach < a.y0 || low(p.y, q.y) - reach > a.y1
-        if !off_x && !off_y { out.push(ink.Seg { x0: p.x, y0: p.y, x1: q.x, y1: q.y, r, ink: s.ink }) }
-        p = q
+    if i == BAR { return 0u64 }
+    if i != 0u64 { return 2u64 }
+    if space && b.editing == 0u32 { return 2u64 }
+    let at = b.to_board(b.mouse)
+    if b.editing != 0u32 {
+        if find(b, b.editing) is .Some(e) && inside(b.shapes[e].bounds, at) { return 8u64 }
     }
-    ink.join(mut out, start)
-}
-
-/// Adds lines through `xy` pairs, drawn on a 20-unit grid centred in button `i`.
-priv fn icon(b: Board, i: u64, xy: [f32], color: u32, mut out: Vec<ink.Seg>) {
-    let a = button(b, i)
-    let k = b.k
-    let x = (a.x0 + a.x1) * 0.5 - 10.0 * k
-    let y = (a.y0 + a.y1) * 0.5 - 10.0 * k
-    let start = out.len()
-    let n = 0u64
-    while n + 3u64 < xy.len() {
-        out.push(ink.Seg { x0: x + xy[n] * k, y0: y + xy[n + 1] * k, x1: x + xy[n + 2] * k, y1: y + xy[n + 3] * k, r: 0.8 * k, ink: color })
-        n += 2u64
+    match b.tool {
+        .Hand => 2u64
+        .Eraser => 1u64
+        .Draw { kind } => if kind == .Text { 8u64 } else { 1u64 }
+        .Select => {
+            match handle_at(b, b.mouse) {
+                .Size { edges } => edge_pointer(edges)
+                .End { .. } => 2u64
+                _ => if shape_at(b, at, 2u64).is_some() || inside_picked(b, at) { 3u64 } else { 0u64 }
+            }
+        }
     }
-    ink.join(mut out, start)
 }
 
-priv fn add_bar(b: Board, a: Area, mut out: Vec<ink.Panel>) {
-    let k = b.k
-    out.push(ink.Panel { x0: a.x0, y0: a.y0 + 4.0 * k, x1: a.x1, y1: a.y1 + 4.0 * k, radius: 14.0 * k, soft: 26.0 * k, alpha: 0.55, ink: 0xFF000000u32 })
-    out.push(ink.Panel { x0: a.x0, y0: a.y0, x1: a.x1, y1: a.y1, radius: 13.0 * k, ink: 0xFF33333Au32 })
-    out.push(ink.Panel { x0: a.x0 + k, y0: a.y0 + k, x1: a.x1 - k, y1: a.y1 - k, radius: 12.0 * k, ink: 0xFF1E1E22u32 })
-}
-
-priv fn add_interface(b: Board, mut scene: ink.Scene) {
-    let t = toolbar(b)
-    add_bar(b, t, mut scene.panels)
-    add_bar(b, zoombar(b), mut scene.panels)
-    let active = match b.tool { .Hand => 0u64, .Pen => 1u64, .Rect => 2u64 }
-    for i in 0..BUTTONS {
-        let a = button(b, i)
-        let fill = if i == active { 0xFF3B4080u32 } else if i == b.hover { 0xFF2C2C32u32 } else { 0u32 }
-        if fill != 0u32 { scene.panels.push(ink.Panel { x0: a.x0 + b.k, y0: a.y0, x1: a.x1 - b.k, y1: a.y1, radius: 8.0 * b.k, ink: fill }) }
-    }
-    let split = button(b, 3u64).x0 - 6.5 * b.k
-    scene.panels.push(ink.Panel { x0: split, y0: t.y0 + 14.0 * b.k, x1: split + b.k, y1: t.y1 - 14.0 * b.k, radius: 0.0, ink: 0xFF3A3A42u32 })
-    let plain = 0xFFC9C9D2u32
-    let lit = 0xFFDDE1FFu32
-    let faint = 0xFF56565Fu32
-    let hand = if active == 0u64 { lit } else { plain }
-    icon(b, 0u64, [10.0, 2.5, 10.0, 17.5], hand, mut scene.over)
-    icon(b, 0u64, [2.5, 10.0, 17.5, 10.0], hand, mut scene.over)
-    icon(b, 0u64, [7.5, 5.0, 10.0, 2.5, 12.5, 5.0], hand, mut scene.over)
-    icon(b, 0u64, [7.5, 15.0, 10.0, 17.5, 12.5, 15.0], hand, mut scene.over)
-    icon(b, 0u64, [5.0, 7.5, 2.5, 10.0, 5.0, 12.5], hand, mut scene.over)
-    icon(b, 0u64, [15.0, 7.5, 17.5, 10.0, 15.0, 12.5], hand, mut scene.over)
-    let pen = if active == 1u64 { lit } else { plain }
-    icon(b, 1u64, [3.0, 17.0, 4.0, 12.8, 13.6, 3.2, 16.8, 6.4, 7.2, 16.0, 3.0, 17.0], pen, mut scene.over)
-    icon(b, 1u64, [11.3, 5.5, 14.5, 8.7], pen, mut scene.over)
-    let rect = if active == 2u64 { lit } else { plain }
-    icon(b, 2u64, [4.8, 4.0, 15.2, 4.0, 16.4, 4.5, 17.0, 5.8, 17.0, 14.2, 16.4, 15.5, 15.2, 16.0, 4.8, 16.0, 3.6, 15.5, 3.0, 14.2, 3.0, 5.8, 3.6, 4.5, 4.8, 4.0], rect, mut scene.over)
-    let undo = if b.shapes.len() > 0u64 { plain } else { faint }
-    icon(b, 3u64, [6.5, 4.0, 3.0, 7.5, 6.5, 11.0], undo, mut scene.over)
-    icon(b, 3u64, [3.0, 7.5, 12.5, 7.5, 14.6, 8.1, 16.2, 9.7, 16.8, 11.8, 16.2, 13.9, 14.6, 15.5, 12.5, 16.0, 8.5, 16.0], undo, mut scene.over)
-    let redo = if b.undone.len() > 0u64 { plain } else { faint }
-    icon(b, 4u64, [13.5, 4.0, 17.0, 7.5, 13.5, 11.0], redo, mut scene.over)
-    icon(b, 4u64, [17.0, 7.5, 7.5, 7.5, 5.4, 8.1, 3.8, 9.7, 3.2, 11.8, 3.8, 13.9, 5.4, 15.5, 7.5, 16.0, 11.5, 16.0], redo, mut scene.over)
-    icon(b, 5u64, [5.5, 10.0, 14.5, 10.0], plain, mut scene.over)
-    icon(b, 7u64, [5.5, 10.0, 14.5, 10.0], plain, mut scene.over)
-    icon(b, 7u64, [10.0, 5.5, 10.0, 14.5], plain, mut scene.over)
-}
-
-priv fn edge(v: f32, limit: f32) -> u64 { high(0.0, low(v, limit)).to_u64() }
-
-/// Redraws whatever changed since the last call into `pixels` and says which block that was.
-pub fn Board.paint(mut b: Board, mut pixels: Vec<u32>) -> Option<ink.Block> needs { std.tasks.Tasks } {
-    let d = b.dirty
-    b.dirty = Area {}
-    let at = ink.Block { x0: edge(d.x0.floor(), b.w), y0: edge(d.y0.floor(), b.h), x1: edge(d.x1.ceil(), b.w), y1: edge(d.y1.ceil(), b.h) }
-    if at.x0 >= at.x1 || at.y0 >= at.y1 { return .None }
-    let a = Area { x0: at.x0.to_f32(), y0: at.y0.to_f32(), x1: at.x1.to_f32(), y1: at.y1.to_f32() }
-    let scene = ink.Scene {}
-    for i in 0..b.shapes.len() { add_shape(b, b.shapes[i], a, false, mut scene.under) }
-    if b.drag == .Draw { add_shape(b, b.live, a, b.tool != .Rect, mut scene.under) }
-    add_interface(b, mut scene)
-    let level = button(b, 6u64)
-    b.percent.x = ((level.x0 + level.x1 - b.percent.w.to_f32()) * 0.5).floor()
-    b.percent.y = ((level.y0 + level.y1 - b.percent.h.to_f32()) * 0.5).floor()
-    b.hint.x = ((b.w - b.hint.w.to_f32()) * 0.5).floor()
-    b.hint.y = ((b.h - b.hint.h.to_f32()) * 0.5).floor()
-    let labels: Vec<ink.Label> = [std.mem.replace(mut b.percent, ink.Label {})]
-    let welcome = b.shapes.len() == 0u64 && b.drag != .Draw
-    if welcome { labels.push(std.mem.replace(mut b.hint, ink.Label {})) }
-    ink.paint(mut pixels, b.w.to_u64(), at, PAPER, scene, labels)
-    if welcome { b.hint = labels.pop() ?? ink.Label {} }
-    b.percent = labels.pop() ?? ink.Label {}
-    .Some(at)
+priv fn edge_pointer(edges: u32) -> u64 {
+    match edges { 5 => 4u64, 10 => 4u64, 6 => 5u64, 9 => 5u64, 1 => 6u64, 2 => 6u64, _ => 7u64 }
 }

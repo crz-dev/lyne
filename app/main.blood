@@ -5,6 +5,8 @@ namespace lyne
 priv const PICTURE: i32 = 0
 priv const WIDTH: i32 = 8
 priv const HEIGHT: i32 = 16
+/// The colour of blank paper, as 0x00BBGGRR.
+priv const PAPER: i32 = 24
 
 /// Copies the finished picture to the window.
 priv fn show_picture(hwnd: u64, dc: u64) needs { lyne.win.Sys } {
@@ -17,7 +19,7 @@ priv fn show_picture(hwnd: u64, dc: u64) needs { lyne.win.Sys } {
 /// being dragged, so it only relies on what is stored with the window.
 @c_fn("lyne_window_proc")
 pub fn window_proc(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 {
-    provide { lyne.win.Sys } {
+    provide { lyne.win.Sys, std.Unsafe } {
         if kind == 0x0002u32 {
             lyne.win.Sys.quit(0i32)
             return 0i64
@@ -26,6 +28,14 @@ pub fn window_proc(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 {
         if kind == 0x0003u32 || kind == 0x0005u32 { let _ = lyne.win.Sys.post(hwnd, 0u32, 0u64, 0i64) }
         // The picture covers the window, so erasing first would only flicker.
         if kind == 0x0014u32 { return 1i64 }
+        // Keep room for the toolbar: the smallest size is the fourth point of MINMAXINFO.
+        if kind == 0x0024u32 {
+            let k = lyne.win.Sys.system_dpi().to_f32() / 96.0
+            let limits = std.ffi.MutPtr.from_raw<i32>(l.to_u64())
+            limits.write_at(6u64, (700.0 * k).to_i32())
+            limits.write_at(7u64, (420.0 * k).to_i32())
+            return 0i64
+        }
         if kind == 0x000Fu32 {
             let p = lyne.win.Paint {}
             let dc = lyne.win.Sys.begin_paint(hwnd, mut p)
@@ -33,7 +43,7 @@ pub fn window_proc(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 {
             let past_bottom = p.area.bottom > lyne.win.Sys.slot(hwnd, HEIGHT).to_i32()
             if past_right || past_bottom {
                 // Mid-drag: show blank paper beyond the picture until `main` redraws it.
-                let _ = lyne.win.Sys.brush_color(dc, 0x141212u32)
+                let _ = lyne.win.Sys.brush_color(dc, lyne.win.Sys.slot(hwnd, PAPER).to_u32())
                 let _ = lyne.win.Sys.fill(dc, p.area, lyne.win.Sys.stock(18i32))
             }
             show_picture(hwnd, dc)
@@ -63,17 +73,20 @@ priv fn resize_picture(hwnd: u64, w: i32, h: i32) -> bool needs { lyne.win.Sys }
     true
 }
 
-/// Sends one redrawn block to the window's picture, then to the screen.
-priv fn present(hwnd: u64, pixels: Vec<u32>, w: u64, at: ink.Block) needs { lyne.win.Sys } {
+/// Sends the redrawn blocks to the window's picture, then to the screen.
+priv fn present(hwnd: u64, pixels: Vec<u32>, w: u64, blocks: Vec<ink.Block>) needs { lyne.win.Sys } {
     let picture = lyne.win.Sys.slot(hwnd, PICTURE)
-    let x = at.x0.to_i32()
-    let y = at.y0.to_i32()
-    let bw = (at.x1 - at.x0).to_i32()
-    let bh = (at.y1 - at.y0).to_i32()
-    let rows: [u32] = pixels[at.y0 * w..at.y1 * w]
-    let _ = lyne.win.Sys.blit(picture, x, y, bw.to_u32(), bh.to_u32(), x, 0i32, 0u32, bh.to_u32(), rows, lyne.win.Bitmap { width: w.to_i32(), height: -bh }, 0u32)
     let dc = lyne.win.Sys.dc(hwnd)
-    let _ = lyne.win.Sys.copy(dc, x, y, bw, bh, picture, x, y, 0x00CC0020u32)
+    for i in 0..blocks.len() {
+        let at = blocks[i]
+        let x = at.x0.to_i32()
+        let y = at.y0.to_i32()
+        let bw = (at.x1 - at.x0).to_i32()
+        let bh = (at.y1 - at.y0).to_i32()
+        let rows: [u32] = pixels[at.y0 * w..at.y1 * w]
+        let _ = lyne.win.Sys.blit(picture, x, y, bw.to_u32(), bh.to_u32(), x, 0i32, 0u32, bh.to_u32(), rows, lyne.win.Bitmap { width: w.to_i32(), height: -bh }, 0u32)
+        let _ = lyne.win.Sys.copy(dc, x, y, bw, bh, picture, x, y, 0x00CC0020u32)
+    }
     let _ = lyne.win.Sys.release(hwnd, dc)
 }
 
@@ -87,53 +100,188 @@ priv fn refresh(hwnd: u64, mut b: board.Board, mut pixels: Vec<u32>) needs { lyn
     let h = r.bottom.to_u64()
     if w != lyne.win.Sys.slot(hwnd, WIDTH) || h != lyne.win.Sys.slot(hwnd, HEIGHT) {
         if !resize_picture(hwnd, r.right, r.bottom) { return }
-        pixels = Vec.filled<u32>(w * h, board.PAPER)
+        pixels = Vec.filled<u32>(w * h, b.paper())
         b.resize(w.to_f32(), h.to_f32())
     }
-    let .Some(at) = b.paint(mut pixels) else { return }
-    present(hwnd, pixels, w, at)
+    let blocks = b.paint(mut pixels)
+    if blocks.len() == 0u64 { return }
+    present(hwnd, pixels, w, blocks)
     // Full redraws (panning, zooming) keep pace with the display instead of racing ahead of it.
-    if at.x1 - at.x0 == w && at.y1 - at.y0 == h && b.busy() { let _ = lyne.win.Sys.flush() }
+    // Drawing never waits, so ink reaches the screen as soon as it can.
+    let at = blocks[0]
+    if at.x1 - at.x0 == w && at.y1 - at.y0 == h && (b.busy() || b.gliding()) { let _ = lyne.win.Sys.flush() }
 }
 
-/// Renders a line of text to coverage: drawn four times too big, then averaged down, which is
-/// smoother than what Windows gives at small sizes. Slow the first time, when Windows loads the font.
-priv fn words(s: str, size: f32, weight: i32, color: u32, face: u64) -> ink.Label needs { lyne.win.Sys } {
-    let units: Vec<u16> = []
-    for i in 0..s.len() { units.push(s.byte(i).to_u16()) }
-    let n = units.len().to_i32()
-    let dc = lyne.win.Sys.memory_dc(0u64)
-    let font = lyne.win.Sys.font(-(size * 4.0).to_i32(), 0i32, 0i32, 0i32, weight, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 4u32, 0u32, face)
-    let old_font = lyne.win.Sys.select(dc, font)
-    let e = lyne.win.Spot {}
-    let _ = lyne.win.Sys.text_size(dc, units, n, mut e)
-    let info = lyne.win.Bitmap { width: e.x, height: -e.y }
-    let bitmap = lyne.win.Sys.bitmap(dc, info, 0u32, 0u64, 0u64, 0u32)
-    let old_bitmap = lyne.win.Sys.select(dc, bitmap)
-    let _ = lyne.win.Sys.text_color(dc, 0xFFFFFFu32)
-    let _ = lyne.win.Sys.text_back(dc, 0u32)
-    let _ = lyne.win.Sys.text_out(dc, 0i32, 0i32, units, n)
-    let _ = lyne.win.Sys.select(dc, old_bitmap)
-    let w = e.x.to_u64()
-    let h = e.y.to_u64()
-    let raw = Vec.filled<u32>(w * h, 0u32)
-    let _ = lyne.win.Sys.read(dc, bitmap, 0u32, h.to_u32(), mut raw, mut info, 0u32)
-    let small_w = w / 4u64
-    let small_h = h / 4u64
-    let mask: Vec<u8> = Vec.with_capacity<u8>(small_w * small_h)
-    for y in 0..small_h {
-        for x in 0..small_w {
-            let sum = 0u32
-            for j in 0..4u64 { for i in 0..4u64 { sum += (raw[(y * 4u64 + j) * w + x * 4u64 + i] >> 8u32) & 0xFFu32 } }
-            mask.push((sum / 16u32).to_u8())
+/// Matches the title bar and blank paper to a light or dark board.
+priv fn dress(hwnd: u64, b: board.Board) needs { lyne.win.Sys } {
+    let _ = lyne.win.Sys.attribute(hwnd, 20u32, if b.light { 0u32 } else { 1u32 }, 4u32)
+    let p = b.paper()
+    let _ = lyne.win.Sys.set_slot(hwnd, PAPER, (((p & 0xFFu32) << 16u32) | (p & 0xFF00u32) | ((p >> 16u32) & 0xFFu32)).to_u64())
+}
+
+// ---- Fonts ----
+
+/// Fonts are opened the first time they are needed: handwriting, interface, then a stand-in for
+/// characters the handwriting font lacks.
+priv struct Fonts { dc: [u64; 3] = [0, 0, 0] }
+
+/// The size outlines are read at. Bigger keeps more detail.
+priv const EM: f32 = 1000.0
+
+priv fn font(mut f: Fonts, which: u64) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    if f.dc[which] == 0u64 {
+        let name = match which { 0 => "Segoe Print", 1 => "Segoe UI", _ => "Segoe UI Symbol" }
+        let dc = lyne.win.Sys.memory_dc(0u64)
+        let _ = lyne.win.Sys.select(dc, lyne.win.Sys.font(-(EM.to_i32()), 0i32, 0i32, 0i32, if which == 1u64 { 600i32 } else { 400i32 }, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 0u32, 0u32, wide(name)))
+        f.dc[which] = dc
+    }
+    f.dc[which]
+}
+
+/// Makes sure the board can draw `code`.
+priv fn teach(mut b: board.Board, mut f: Fonts, code: u32) needs { lyne.win.Sys, std.Unsafe } {
+    if b.glyphs.contains(code) || code == 10u32 { return }
+    let interface = code >= board.INTERFACE
+    let c = if interface { code - board.INTERFACE } else { code }
+    if c > 0xFFFFu32 { return }
+    let which = if interface { 1u64 } else { 0u64 }
+    if !interface {
+        let index: [u16; 1] = [0]
+        let _ = lyne.win.Sys.glyph_index(font(mut f, 0u64), [c.to_u16()], 1i32, mut index, 1u32)
+        if index[0] == 0xFFFFu16 { which = 2u64 }
+    }
+    let raw = Vec.filled<u8>(65536u64, 0u8)
+    let m = lyne.win.Metrics {}
+    // Unhinted outline (GGO_NATIVE and GGO_UNHINTED).
+    let size = lyne.win.Sys.glyph(font(mut f, which), c, 0x102u32, mut m, 65536u32, mut raw, lyne.win.Matrix {})
+    if size == 0xFFFFFFFFu32 { return }
+    let g = board.Glyph { wide: m.step_x.to_f32() / EM }
+    read_outline(raw[0..size.to_u64()], mut g)
+    b.glyphs.insert(code, g)
+}
+
+priv fn outline_point(raw: [u8], at: u64) -> board.Pt {
+    board.Pt { x: std.bytes.load_i32_le(raw, at).to_f32() / 65536.0 / EM, y: -std.bytes.load_i32_le(raw, at + 4u64).to_f32() / 65536.0 / EM }
+}
+
+/// Turns the TTPOLYGONHEADERs and TTPOLYCURVEs in `raw` into closed lines.
+priv fn read_outline(raw: [u8], mut g: board.Glyph) {
+    let at = 0u64
+    while at + 16u64 <= raw.len() {
+        let end = at + std.bytes.load_u32_le(raw, at).to_u64()
+        if end <= at || end > raw.len() { return }
+        let p = outline_point(raw, at + 8u64)
+        g.pts.push(p)
+        at += 16u64
+        while at + 4u64 <= end {
+            let kind = std.bytes.load_u16_le(raw, at)
+            let n = std.bytes.load_u16_le(raw, at + 2u64).to_u64()
+            at += 4u64
+            if at + n * 8u64 > end { return }
+            for i in 0..n {
+                let q = outline_point(raw, at + i * 8u64)
+                if kind == 1u16 {
+                    g.pts.push(q)
+                    p = q
+                    continue
+                }
+                if i + 1u64 >= n { break }
+                // A curve towards `q`, ending at the next point, or halfway to it.
+                let z = outline_point(raw, at + i * 8u64 + 8u64)
+                if i + 2u64 < n { z = board.Pt { x: (q.x + z.x) * 0.5, y: (q.y + z.y) * 0.5 } }
+                for j in 1..=6u64 {
+                    let t = j.to_f32() / 6.0
+                    let u = 1.0 - t
+                    g.pts.push(board.Pt { x: u * u * p.x + 2.0 * u * t * q.x + t * t * z.x, y: u * u * p.y + 2.0 * u * t * q.y + t * t * z.y })
+                }
+                p = z
+            }
+            at += n * 8u64
+        }
+        g.ends.push(g.pts.len().to_u32())
+        at = end
+    }
+}
+
+// ---- Clipboard ----
+
+/// The text on the clipboard, as characters lyne can show.
+priv fn clipboard_text(hwnd: u64) -> Vec<u32> needs { lyne.win.Sys, std.Unsafe } {
+    let out: Vec<u32> = []
+    if lyne.win.Sys.open_clipboard(hwnd) == 0i32 { return out }
+    let memory = lyne.win.Sys.get_clipboard(13u32)
+    if memory != 0u64 {
+        let at = lyne.win.Sys.lock(memory)
+        if at != 0u64 {
+            let p = std.ffi.MutPtr.from_raw<u16>(at)
+            let most = std.num.min(lyne.win.Sys.memory_size(memory) / 2u64, 20000u64)
+            for i in 0..most {
+                let c = p.read_at(i).to_u32()
+                if c == 0u32 { break }
+                if c == 9u32 { for _ in 0..4u64 { out.push(32u32) } }
+                if (c >= 32u32 || c == 10u32) && !(c >= 0xD800u32 && c < 0xE000u32) { out.push(c) }
+            }
+            let _ = lyne.win.Sys.unlock(memory)
         }
     }
-    let _ = lyne.win.Sys.select(dc, old_font)
-    let _ = lyne.win.Sys.delete(bitmap)
-    let _ = lyne.win.Sys.delete(font)
-    let _ = lyne.win.Sys.delete_dc(dc)
-    ink.Label { w: small_w, h: small_h, mask, ink: color }
+    let _ = lyne.win.Sys.close_clipboard()
+    out
 }
+
+/// Replaces the clipboard with `bytes` of format `format`, filled in by `fill`.
+priv fn offer(hwnd: u64, format: u32, memory: u64) needs { lyne.win.Sys } {
+    if lyne.win.Sys.open_clipboard(hwnd) == 0i32 {
+        let _ = lyne.win.Sys.free(memory)
+        return
+    }
+    let _ = lyne.win.Sys.empty_clipboard()
+    // The clipboard owns the memory from here on, unless it refuses it.
+    if lyne.win.Sys.put_clipboard(format, memory) == 0u64 { let _ = lyne.win.Sys.free(memory) }
+    let _ = lyne.win.Sys.close_clipboard()
+}
+
+priv fn copy_text(hwnd: u64, text: Vec<u32>) needs { lyne.win.Sys, std.Unsafe } {
+    if text.len() == 0u64 { return }
+    let memory = lyne.win.Sys.alloc(2u32, text.len() * 4u64 + 2u64)
+    let at = lyne.win.Sys.lock(memory)
+    if at == 0u64 { return }
+    let p = std.ffi.MutPtr.from_raw<u16>(at)
+    let n = 0u64
+    for i in 0..text.len() {
+        if text[i] == 10u32 {
+            p.write_at(n, 13u16)
+            n += 1u64
+        }
+        p.write_at(n, text[i].to_u16())
+        n += 1u64
+    }
+    p.write_at(n, 0u16)
+    let _ = lyne.win.Sys.unlock(memory)
+    offer(hwnd, 13u32, memory)
+}
+
+/// Copies a picture of the board, or of what is picked, for pasting into other programs.
+priv fn copy_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+    let .Some(shot) = b.picture() else { return }
+    let memory = lyne.win.Sys.alloc(2u32, 40u64 + shot.w * shot.h * 4u64)
+    let at = lyne.win.Sys.lock(memory)
+    if at == 0u64 { return }
+    let p = std.ffi.MutPtr.from_raw<u32>(at)
+    // BITMAPINFOHEADER, with rows from the bottom up, which every program accepts.
+    let head: [u32; 10] = [40, shot.w.to_u32(), shot.h.to_u32(), 0x00200001, 0, (shot.w * shot.h * 4u64).to_u32(), 0, 0, 0, 0]
+    for i in 0..10u64 { p.write_at(i, head[i]) }
+    for y in 0..shot.h {
+        let row = (shot.h - 1u64 - y) * shot.w
+        for x in 0..shot.w { p.write_at(10u64 + y * shot.w + x, shot.pixels[row + x]) }
+    }
+    let _ = lyne.win.Sys.unlock(memory)
+    offer(hwnd, 8u32, memory)
+}
+
+// ---- Input ----
+
+/// What has to be remembered from one message to the next.
+priv struct Session { fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0 }
 
 /// The signed 16-bit halves Windows packs mouse positions into.
 priv fn half(l: i64, high: bool) -> i32 {
@@ -150,22 +298,84 @@ priv fn release(mut b: board.Board) needs { lyne.win.Sys } {
     b.up()
 }
 
+/// Follows the mouse to `at`, passing through the positions Windows left out since the last
+/// message, so fast curves stay curves.
+priv fn mouse_moved(mut b: board.Board, mut s: Session, m: lyne.win.Msg) needs { lyne.win.Sys } {
+    let at = point(m.l)
+    let here = board.Trail { x: m.x, y: m.y, time: m.time }
+    if b.busy() {
+        let seen: [lyne.win.Seen; 64] = [lyne.win.Seen {}; 64]
+        let from = lyne.win.Seen { x: m.x & 0xFFFFi32, y: m.y & 0xFFFFi32, time: m.time }
+        let n = lyne.win.Sys.mouse_trail(24u32, from, mut seen, 64i32, 1u32)
+        if n > 1i32 {
+            let trail: Vec<board.Trail> = []
+            for i in 0..n.to_u64() { trail.push(board.Trail { x: half(seen[i].x.to_i64(), false), y: half(seen[i].y.to_i64(), false), time: seen[i].time }) }
+            if trail[0].x == here.x && trail[0].y == here.y {
+                let missed = board.unseen(trail, s.last)
+                for i in 0..missed.len() {
+                    b.now = missed[i].time.to_f64()
+                    b.moved(board.Pt { x: at.x + (missed[i].x - here.x).to_f32(), y: at.y + (missed[i].y - here.y).to_f32() })
+                }
+            }
+        }
+    }
+    s.last = here
+    b.now = m.time.to_f64()
+    b.moved(at)
+}
+
+/// Handles a pen directly, for its pressure and every position it reported. Returns false for
+/// touch and mouse, which arrive as mouse messages instead.
+priv fn pen(hwnd: u64, mut b: board.Board, m: lyne.win.Msg) -> bool needs { lyne.win.Sys } {
+    let id = (m.w & 0xFFFFu64).to_u32()
+    let kind: [u32; 1] = [0]
+    if lyne.win.Sys.pointer_type(id, mut kind) == 0i32 || kind[0] != 3u32 { return false }
+    let seen: [lyne.win.Pen; 64] = [lyne.win.Pen {}; 64]
+    let count: [u32; 1] = [64]
+    if lyne.win.Sys.pen_history(id, mut count, mut seen) == 0i32 { return false }
+    let i = std.num.min(count[0].to_u64(), 64u64)
+    while i > 0u64 {
+        i -= 1u64
+        let p = seen[i]
+        let at = p.at
+        let _ = lyne.win.Sys.to_client(hwnd, mut at)
+        let spot = board.Pt { x: at.x.to_f32(), y: at.y.to_f32() }
+        b.now = p.time.to_f64()
+        b.pressure = if (p.mask & 1u32) != 0u32 && p.pressure > 0u32 { p.pressure.to_f32() / 1024.0 } else { 0.5 }
+        if m.kind == 0x0246u32 {
+            if i == 0u64 {
+                b.flip((p.pen_flags & 6u32) != 0u32)
+                b.down(spot, held(0x20i32) && !b.typing())
+            }
+        } else {
+            b.moved(spot)
+        }
+    }
+    if m.kind == 0x0247u32 {
+        b.up()
+        b.flip(false)
+    }
+    b.pressure = -1.0
+    true
+}
+
 /// Applies one message to the board. Returns whether it was input.
-priv fn input(hwnd: u64, mut b: board.Board, m: lyne.win.Msg) -> bool needs { lyne.win.Sys } {
+priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) -> bool needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+    b.shift = held(0x10i32)
+    b.alt = held(0x12i32)
+    let space = held(0x20i32) && !b.typing()
     match m.kind {
         0x0200 => {
             // The button may have come up while another window had the mouse.
             if b.busy() && (m.w & 0x11u64) == 0u64 { release(mut b) }
-            b.moved(point(m.l))
+            mouse_moved(mut b, mut s, m)
             let t = lyne.win.Track { hwnd }
             let _ = lyne.win.Sys.track(mut t)
         }
-        0x0201 => {
-            b.down(point(m.l), held(0x20i32))
-            if b.busy() { let _ = lyne.win.Sys.capture(hwnd) }
-        }
-        0x0207 => {
-            b.down(point(m.l), true)
+        0x0201 | 0x0203 | 0x0207 => {
+            s.last = board.Trail { x: m.x, y: m.y, time: m.time }
+            b.now = m.time.to_f64()
+            if m.kind == 0x0203u32 { b.double(point(m.l)) } else { b.down(point(m.l), space || m.kind == 0x0207u32) }
             if b.busy() { let _ = lyne.win.Sys.capture(hwnd) }
         }
         0x0202 => release(mut b)
@@ -178,11 +388,54 @@ priv fn input(hwnd: u64, mut b: board.Board, m: lyne.win.Msg) -> bool needs { ly
             b.wheel(board.Pt { x: at.x.to_f32(), y: at.y.to_f32() }, delta, (m.w & 4u64) != 0u64, (m.w & 8u64) != 0u64)
         }
         0x020E => b.wheel(board.Pt { x: 0.0, y: 0.0 }, -half((m.w & 0xFFFFFFFFu64).to_i64(), true).to_f32(), true, false)
-        0x0100 => b.key(m.w, held(0x11i32), held(0x10i32))
+        0x0245 | 0x0246 | 0x0247 => { return pen(hwnd, mut b, m) }
+        0x0100 => {
+            // Typed characters follow as their own messages.
+            let _ = lyne.win.Sys.translate(m)
+            let ctrl = held(0x11i32) && !b.alt
+            if ctrl && (m.w == 0x43u64 || m.w == 0x58u64 || m.w == 0x56u64) { clipboard_key(hwnd, mut b, mut s, m.w) } else { b.key(m.w, ctrl, b.shift) }
+        }
+        0x0102 => {
+            let c = (m.w & 0xFFFFu64).to_u32()
+            if b.typing() && c >= 32u32 && c != 127u32 && !(c >= 0xD800u32 && c < 0xE000u32) {
+                teach(mut b, mut s.fonts, c)
+                b.type_text([c])
+            }
+        }
         0x0101 => {}
+        // Alt on its own would open the window menu.
+        0x0104 | 0x0105 => { return m.w == 0x12u64 }
         _ => { return false }
     }
     true
+}
+
+/// Ctrl with C, X or V.
+priv fn clipboard_key(hwnd: u64, mut b: board.Board, mut s: Session, key: u64) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+    if key == 0x56u64 {
+        // Shapes copied here win until something else is copied elsewhere.
+        if !b.typing() && s.copied_at != 0u32 && s.copied_at == lyne.win.Sys.clipboard_count() {
+            b.paste()
+            return
+        }
+        let text = clipboard_text(hwnd)
+        for i in 0..text.len() { teach(mut b, mut s.fonts, text[i]) }
+        if b.typing() { b.type_text(text) } else { b.paste_text(text) }
+        return
+    }
+    if b.typing() {
+        copy_text(hwnd, b.selected_text())
+        if key == 0x58u64 && b.selected_text().len() > 0u64 { b.type_text([]) }
+        return
+    }
+    if b.shift && key == 0x43u64 {
+        copy_picture(hwnd, mut b)
+        return
+    }
+    if b.copy_picked() {
+        s.copied_at = lyne.win.Sys.clipboard_count()
+        if key == 0x58u64 { b.erase_picked() }
+    }
 }
 
 /// The folder that holds the saved board. `LYNE_DATA` overrides it, which the test scripts use to
@@ -252,18 +505,19 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let instance = lyne.win.Sys.module(0u64)
     let name = wide("lyne")
     if std.sys.Env.var("LYNE_DATA").is_none() && !only_one(name) { return 0u8 }
-    let cursors = [lyne.win.Sys.cursor(0u64, 32512u64), lyne.win.Sys.cursor(0u64, 32515u64), lyne.win.Sys.cursor(0u64, 32649u64)]
+    // In the order of `Board.pointer`.
+    let cursors: [u64; 9] = [32512, 32515, 32649, 32646, 32642, 32643, 32644, 32645, 32513]
+    for i in 0..9u64 { cursors[i] = lyne.win.Sys.cursor(0u64, cursors[i]) }
     let atom = lyne.win.Sys.register(lyne.win.Class {
-        style: 0u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 24i32, instance
+        style: 8u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 32i32, instance
         icon: 0u64, cursor: cursors[0], brush: 0u64, menu: 0u64, name
     })
     if atom == 0u16 { return 2u8 }
     let anywhere = -2147483648i32
     let hwnd = lyne.win.Sys.create(0u32, name, name, 0x00CF0000u32, anywhere, anywhere, (1200.0 * k).to_i32(), (780.0 * k).to_i32(), 0u64, 0u64, instance, 0u64)
     if hwnd == 0u64 { return 2u8 }
-    // Skip the fade-in animation, and match the title bar to the dark canvas.
+    // Skip the fade-in animation.
     let _ = lyne.win.Sys.attribute(hwnd, 3u32, 1u32, 4u32)
-    let _ = lyne.win.Sys.attribute(hwnd, 20u32, 1u32, 4u32)
     let _ = lyne.win.Sys.set_slot(hwnd, PICTURE, lyne.win.Sys.memory_dc(0u64))
     let dir = folder() ?? ""
     let (saved, safe) = if dir.is_empty() { (board.Saved { board: board.Board.new(k), place: board.Place {} }, false) } else { open(dir, k) }
@@ -274,16 +528,19 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
         let normal = lyne.win.Rect { left: place.left, top: place.top, right: place.right, bottom: place.bottom }
         let _ = lyne.win.Sys.set_placement(hwnd, lyne.win.Placement { normal })
     }
+    dress(hwnd, b)
+    let light = b.light
     let pixels: Vec<u32> = []
     // Draw first, then show: the window's very first frame is the finished one.
     refresh(hwnd, mut b, mut pixels)
     let _ = lyne.win.Sys.show(hwnd, if place.maximised { 3i32 } else { 5i32 })
     refresh(hwnd, mut b, mut pixels)
-    // Text waits until the window is up, because loading a font takes longer than everything above.
-    let face = wide("Segoe UI")
-    b.hint = words("Draw anything.  Hold Space and drag to move, Ctrl + scroll to zoom.", 15.0 * k, 400i32, 0xFF6C6C78u32, face)
-    let shown = 0u64
+    // The interface's letters wait until the window is up, because opening a font takes longer
+    // than everything above. Letters on the board came with the save file.
+    let session = Session {}
+    for c in 32..127u32 { teach(mut b, mut session.fonts, board.INTERFACE + c) }
     let pointer = 0u64
+    let clock = 0u64
     b.touch_all()
     place = place_of(hwnd, place)
     let kept = b.edits
@@ -297,29 +554,54 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let m = lyne.win.Msg {}
     let running = true
     while running {
-        if b.percent_now() != shown {
-            shown = b.percent_now()
-            b.percent = words("${shown}%", 13.0 * k, 600i32, 0xFFC9C9D2u32, face)
-            b.touch_all()
+        if b.light != light {
+            light = b.light
+            dress(hwnd, b)
         }
         refresh(hwnd, mut b, mut pixels)
-        if lyne.win.Sys.next(mut m, 0u64, 0u32, 0u32) <= 0i32 { break }
         let due = false
-        // Apply everything that is waiting, then draw once.
         let more = true
+        if b.gliding() {
+            // Keep the view easing along between messages.
+            let now = std.perf.now_ns()
+            b.step(if clock == 0u64 { 7.0 } else { (now - clock).to_f32() / 1000000.0 })
+            clock = now
+            more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+        } else {
+            clock = 0u64
+            if lyne.win.Sys.next(mut m, 0u64, 0u32, 0u32) <= 0i32 { break }
+        }
+        // Apply everything that is waiting, then draw once.
         while more {
             if m.kind == 0x0012u32 {
                 running = false
                 break
             }
-            if m.kind == 0x0113u32 { due = true }
-            if !input(hwnd, mut b, m) {
+            if m.kind == 0x0113u32 {
+                if m.w == 2u64 {
+                    let _ = lyne.win.Sys.stop_timer(hwnd, 2u64)
+                    session.resting = 0u64
+                    b.show_tip()
+                } else {
+                    due = true
+                }
+            }
+            if !input(hwnd, mut b, mut session, m) {
                 // This message may close the window, after which its place is unknown.
                 place = place_of(hwnd, place)
                 let _ = lyne.win.Sys.translate(m)
                 let _ = lyne.win.Sys.dispatch(m)
             }
             more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+        }
+        // Explain a button once the mouse has rested on it.
+        if running && b.tip_due() != (session.resting != 0u64) {
+            if session.resting == 0u64 {
+                session.resting = lyne.win.Sys.timer(hwnd, 2u64, 500u32, 0u64)
+            } else {
+                let _ = lyne.win.Sys.stop_timer(hwnd, 2u64)
+                session.resting = 0u64
+            }
         }
         place = place_of(hwnd, place)
         let unsaved = safe && (b.edits != kept || place != kept_place)
@@ -328,7 +610,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             // Bigger boards are saved a little less often.
             let _ = lyne.win.Sys.timer(hwnd, 1u64, (400u64 + std.num.min(b.shapes.len() / 10u64, 2000u64)).to_u32(), 0u64)
         }
-        if running && due && !b.busy() {
+        if running && due && !b.busy() && !b.gliding() {
             if !unsaved || save(dir, b, place) {
                 kept = b.edits
                 kept_place = place

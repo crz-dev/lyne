@@ -1,23 +1,50 @@
 namespace board
 
 priv fn at(x: f32, y: f32) -> Pt { Pt { x, y } }
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.02 }
 
+/// Every character is a filled box, half as wide as it is tall.
 priv fn fresh() -> Board {
-    let b = Board {}
-    b.resize(640.0, 480.0)
+    let b = Board.new(1.0)
+    b.resize(1000.0, 640.0)
+    for c in 33..127u32 {
+        for face in [0u32, INTERFACE] {
+            b.glyphs.insert(face + c, Glyph { wide: 0.5, pts: [at(0.05, -0.7), at(0.45, -0.7), at(0.45, 0.0), at(0.05, 0.0)].to_vec(), ends: [4u32].to_vec() })
+        }
+    }
     b
 }
 
+priv fn use_tool(mut b: Board, kind: Kind) { choose(mut b, Tool.Draw { kind }) }
+
 priv fn drag(mut b: Board, from: Pt, to: Pt) {
     b.down(from, false)
-    for i in 1..=10u64 {
-        let t = i.to_f32() / 10.0
-        b.moved(at(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t + (if i % 2u64 == 0u64 { 6.0 } else { 0.0 })))
-    }
+    for i in 1..=10u64 { b.moved(between(from, to, i.to_f32() / 10.0)) }
     b.up()
 }
 
-priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+priv fn draw(mut b: Board, kind: Kind, from: Pt, to: Pt) {
+    use_tool(mut b, kind)
+    drag(mut b, from, to)
+}
+
+priv fn click(mut b: Board, p: Pt) {
+    b.moved(p)
+    b.down(p, false)
+    b.up()
+}
+
+priv fn write(mut b: Board, text: str) { for i in 0..text.len() { b.type_text([text.byte(i).to_u32()]) } }
+
+/// The board as bytes, without the view, tool or style.
+priv fn drawn(b: Board) -> Vec<u8> {
+    let c = Board.new(1.0)
+    for i in 0..b.shapes.len() { c.shapes.push(b.shapes[i].clone()) }
+    let bytes = encode(c, Place {})
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(bytes.view_of()[i]) }
+    out
+}
 
 /// Redraws incrementally, then from scratch, and counts pixels that differ.
 priv fn stale(mut b: Board, mut px: Vec<u32>) -> u64 needs { std.tasks.Tasks } {
@@ -30,56 +57,409 @@ priv fn stale(mut b: Board, mut px: Vec<u32>) -> u64 needs { std.tasks.Tasks } {
     n
 }
 
-test "redrawing only what changed matches a full redraw" {
+test "redrawing only what changed matches a full redraw, whatever is done" {
     provide { std.tasks.PoolTasks } {
         let b = fresh()
-        let px = Vec.filled<u32>(640u64 * 480u64, 0u32)
+        let px = Vec.filled<u32>(1000u64 * 640u64, 0u32)
         assert stale(mut b, mut px) == 0u64
-        b.down(at(100.0, 120.0), false)
-        assert stale(mut b, mut px) == 0u64
-        for i in 1..20u64 {
-            b.moved(at(100.0 + i.to_f32() * 17.3, 200.0 + (if i % 3u64 == 0u64 { 80.0 } else { -31.0 })))
+        // A pen stroke with sharp turns, checked at every step.
+        b.down(at(100.0, 200.0), false)
+        for i in 1..60u64 {
+            b.now += 8.0
+            b.moved(at(100.0 + i.to_f32() * 3.3, 260.0 + (if i % 7u64 < 3u64 { 40.0 } else { -31.0 }) + i.to_f32()))
             assert stale(mut b, mut px) == 0u64
         }
         b.up()
         assert stale(mut b, mut px) == 0u64
-        b.key(0x52u64, false, false)
-        b.down(at(500.0, 400.0), false)
+        for kind in [Kind.Rect, Kind.Ellipse, Kind.Cylinder, Kind.Arrow, Kind.Marker] {
+            b.style = Style { fill: 2, line: 0, ..b.style }
+            use_tool(mut b, kind)
+            assert stale(mut b, mut px) == 0u64
+            let y = 150.0 + number(kind).to_f32() * 25.0
+            b.down(at(400.0, y), false)
+            for i in 1..8u64 {
+                b.moved(at(400.0 + i.to_f32() * 40.0, y + i.to_f32() * 21.0))
+                assert stale(mut b, mut px) == 0u64
+            }
+            b.up()
+            assert stale(mut b, mut px) == 0u64
+        }
+        // Pick, move, resize, restyle.
+        choose(mut b, .Select)
+        assert stale(mut b, mut px) == 0u64
+        b.down(at(330.0, 130.0), false)
         for i in 1..12u64 {
-            b.moved(at(500.0 - i.to_f32() * 40.0, 400.0 - i.to_f32() * 25.0))
+            b.moved(at(330.0 + i.to_f32() * 40.0, 130.0 + i.to_f32() * 40.0))
             assert stale(mut b, mut px) == 0u64
         }
         b.up()
         assert stale(mut b, mut px) == 0u64
-        b.undo()
+        assert picked_count(b) > 2u64
+        let f = picked_frame(b)
+        b.moved(at(f.x1, f.y1))
+        b.down(at(f.x1, f.y1), false)
+        for i in 1..6u64 {
+            b.moved(at(f.x1 - i.to_f32() * 13.0, f.y1 - i.to_f32() * 9.0))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
         assert stale(mut b, mut px) == 0u64
-        b.redo()
+        restyle(mut b, 0u64, 3u32)
         assert stale(mut b, mut px) == 0u64
+        restyle(mut b, 1u64, 1u32)
+        assert stale(mut b, mut px) == 0u64
+        for key in [0x26u64, 0xDDu64, 0xDBu64] {
+            b.key(key, false, false)
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.key(0x44u64, true, false)
+        assert stale(mut b, mut px) == 0u64
+        b.erase_picked()
+        assert stale(mut b, mut px) == 0u64
+        // Text, on its own and in a shape.
+        choose(mut b, .Select)
+        b.double(at(700.0, 560.0))
+        for c in [72u32, 105u32, 10u32, 87u32] {
+            b.type_text([c])
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.key(0x26u64, false, true)
+        assert stale(mut b, mut px) == 0u64
+        b.key(0x1Bu64, false, false)
+        assert stale(mut b, mut px) == 0u64
+        // Erasing, the extra shapes, and buttons under the mouse.
+        b.key(0x45u64, false, false)
+        b.down(at(500.0, 150.0), false)
+        b.moved(at(500.0, 400.0))
+        assert stale(mut b, mut px) == 0u64
+        b.up()
+        assert stale(mut b, mut px) == 0u64
+        press(mut b, MORE)
+        assert stale(mut b, mut px) == 0u64
+        for x in 0..20u64 {
+            b.moved(at(250.0 + x.to_f32() * 25.0, 39.0))
+            b.show_tip()
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.key(0x1Bu64, false, false)
+        assert stale(mut b, mut px) == 0u64
+        for _ in 0..30u64 {
+            b.undo()
+            assert stale(mut b, mut px) == 0u64
+        }
+        for _ in 0..30u64 {
+            b.redo()
+            assert stale(mut b, mut px) == 0u64
+        }
         b.wheel(at(300.0, 200.0), 120.0, false, true)
-        assert stale(mut b, mut px) == 0u64
-        b.undo()
-        b.undo()
+        while b.gliding() {
+            b.step(8.0)
+            assert stale(mut b, mut px) == 0u64
+        }
+        press(mut b, THEME)
         assert stale(mut b, mut px) == 0u64
     }
 }
 
-test "undo and redo walk through the shapes" {
+test "the ink ends exactly under the pen, at every moment" {
     let b = fresh()
-    drag(mut b, at(100.0, 150.0), at(300.0, 200.0))
-    drag(mut b, at(100.0, 250.0), at(300.0, 300.0))
-    assert b.shapes.len() == 2u64
-    b.key(0x5Au64, true, false)
-    assert b.shapes.len() == 1u64
-    b.key(0x5Au64, true, true)
-    assert b.shapes.len() == 2u64
+    b.down(at(200.0, 300.0), false)
+    for i in 1..80u64 {
+        let t = i.to_f32() * 0.17
+        let p = at((200.0 + std.f32.cos(t) * 90.0 + i.to_f32() * 3.0).floor(), (300.0 + std.f32.sin(t) * 60.0).floor())
+        b.now += 4.0
+        b.moved(p)
+        let end = b.live.path[b.live.path.len() - 1u64]
+        assert near(end.x, p.x) && near(end.y, p.y)
+    }
+    b.up()
+    let s = b.shapes[0]
+    assert near(s.pts[0].x, 200.0) && near(s.pts[0].y, 300.0)
+}
+
+test "whole-pixel mouse steps come out straight, at any slope" {
+    for run in [3u64, 6u64, 11u64, 23u64] {
+        let b = fresh()
+        b.down(at(100.0, 200.0), false)
+        // A slope arrives as a staircase: some steps right, then one down.
+        for i in 1..400u64 {
+            b.now += 2.0
+            b.moved(at(100.0 + i.to_f32(), 200.0 + (i / run).to_f32()))
+        }
+        b.up()
+        let s = b.shapes[0]
+        // Every point should lie on one line. The raw steps are half a pixel off it either way.
+        let slope = 1.0 / run.to_f32()
+        let least: f32 = 1.0e9
+        let most: f32 = -1.0e9
+        for i in 40..s.pts.len() - 40u64 {
+            let off = s.pts[i].y - s.pts[i].x * slope
+            least = low(least, off)
+            most = high(most, off)
+        }
+        assert most - least < 0.3
+    }
+}
+
+test "smoothing keeps corners and small loops where they were drawn" {
+    let b = fresh()
+    b.down(at(100.0, 200.0), false)
+    for i in 1..=60u64 { b.moved(at(100.0 + i.to_f32() * 2.0, 200.0)) }
+    for i in 1..=60u64 { b.moved(at(220.0, 200.0 + i.to_f32() * 2.0)) }
+    b.up()
+    let nearest: f32 = 1.0e9
+    for i in 0..b.shapes[0].path.len() { nearest = low(nearest, apart(Pt { x: b.shapes[0].path[i].x, y: b.shapes[0].path[i].y }, at(220.0, 200.0))) }
+    assert nearest < 2.2
+    let c = fresh()
+    c.down(at(308.0, 300.0), false)
+    for i in 1..200u64 {
+        let t = i.to_f32() * 0.12
+        c.moved(at(300.0 + std.f32.cos(t) * 8.0, 300.0 + std.f32.sin(t) * 8.0))
+    }
+    c.up()
+    for i in 60..c.shapes[0].pts.len() - 60u64 {
+        let r = apart(c.shapes[0].pts[i], at(300.0, 300.0))
+        assert r > 6.4 && r < 8.4
+    }
+}
+
+test "a slow line is heavier than a fast one, and a pen's pressure wins over both" {
+    let widths: Vec<f32> = []
+    for ms in [40.0f64, 2.0f64] {
+        let b = fresh()
+        b.down(at(100.0, 200.0), false)
+        for i in 1..60u64 {
+            b.now += ms
+            b.moved(at(100.0 + i.to_f32() * 10.0, 200.0))
+        }
+        b.up()
+        widths.push(b.shapes[0].press[30])
+    }
+    assert widths[0] > widths[1] + 0.15
+    let b = fresh()
+    b.pressure = 0.9
+    b.down(at(100.0, 200.0), false)
+    for i in 1..60u64 { b.moved(at(100.0 + i.to_f32() * 10.0, 200.0)) }
+    b.up()
+    assert b.shapes[0].press[30] > 0.85
+}
+
+test "positions Windows skipped are found, and older ones are not" {
+    let trail = [Trail { x: 9, y: 5, time: 30 }, Trail { x: 7, y: 5, time: 28 }, Trail { x: 5, y: 5, time: 26 }, Trail { x: 3, y: 5, time: 24 }, Trail { x: 1, y: 5, time: 20 }]
+    let v = unseen(trail, Trail { x: 3, y: 5, time: 24 })
+    assert v.len() == 2u64 && v[0].x == 5i32 && v[1].x == 7i32
+    assert unseen(trail, Trail { x: 9, y: 5, time: 30 }).len() == 0u64
+    assert unseen(trail[0..1], Trail {}).len() == 0u64
+}
+
+test "every shape can be drawn, stays inside its box, and is picked afterwards" {
+    for kind in KINDS {
+        if kind == .Text { continue }
+        for line in 0..3u32 {
+            let b = fresh()
+            b.style = Style { fill: line, line, size: 1, color: 2 }
+            draw(mut b, kind, at(300.0, 200.0), at(520.0, 330.0))
+            assert b.shapes.len() == 1u64
+            let s = b.shapes[0]
+            assert s.path.len() > 1u64
+            assert s.bounds.x0 > 280.0 && s.bounds.x1 < 540.0 && s.bounds.y0 > 180.0 && s.bounds.y1 < 350.0
+            assert s.bounds.x1 - s.bounds.x0 > 200.0
+            assert s.on == !kind.inked()
+            assert touches(s, at(410.0, 265.0), 4.0) > 0u64
+        }
+    }
+}
+
+test "undo and redo walk through every kind of change exactly" {
+    let b = fresh()
+    let seen: Vec<Vec<u8>> = [drawn(b)]
+    draw(mut b, .Rect, at(300.0, 200.0), at(420.0, 280.0))
+    seen.push(drawn(b))
+    draw(mut b, .Ellipse, at(600.0, 220.0), at(720.0, 300.0))
+    seen.push(drawn(b))
+    // From one to the other, so it sticks to both.
+    draw(mut b, .Arrow, at(410.0, 240.0), at(610.0, 260.0))
+    seen.push(drawn(b))
+    b.key(0x41u64, true, false)
+    b.key(0x27u64, false, true)
+    seen.push(drawn(b))
+    b.key(0x47u64, true, false)
+    seen.push(drawn(b))
+    restyle(mut b, 0u64, 5u32)
+    seen.push(drawn(b))
+    b.key(0x44u64, true, false)
+    seen.push(drawn(b))
+    b.key(0xDBu64, false, false)
+    seen.push(drawn(b))
+    b.erase_picked()
+    seen.push(drawn(b))
+    b.key(0x1Bu64, false, false)
+    b.double(at(360.0, 240.0))
+    assert b.typing()
+    write(mut b, "Hello")
+    b.key(0x1Bu64, false, false)
+    seen.push(drawn(b))
+    let n = seen.len()
+    assert b.past.len() == n - 1u64
+    for round in 0..2u64 {
+        for i in 1..n {
+            b.undo()
+            assert drawn(b) == seen[n - 1u64 - i]
+        }
+        b.undo()
+        for i in 1..n {
+            b.redo()
+            assert drawn(b) == seen[i]
+        }
+        b.redo()
+    }
+}
+
+test "a new change after undo forgets what was undone" {
+    let b = fresh()
+    draw(mut b, .Rect, at(300.0, 200.0), at(420.0, 280.0))
     b.undo()
-    drag(mut b, at(200.0, 150.0), at(300.0, 200.0))
+    draw(mut b, .Ellipse, at(300.0, 200.0), at(420.0, 280.0))
     b.redo()
-    assert b.shapes.len() == 2u64
+    assert b.shapes.len() == 1u64 && b.shapes[0].kind == .Ellipse
+}
+
+test "arrows follow the shapes they stick to" {
+    let b = fresh()
+    draw(mut b, .Rect, at(200.0, 200.0), at(300.0, 280.0))
+    draw(mut b, .Diamond, at(600.0, 200.0), at(700.0, 280.0))
+    draw(mut b, .Arrow, at(290.0, 240.0), at(610.0, 240.0))
+    let a = b.shapes[2].clone()
+    assert a.from.id == b.shapes[0].id && a.to.id == b.shapes[1].id
+    // It stops short of both outlines.
+    assert a.a.x > 300.0 && a.a.x < 315.0 && a.z.x < 606.0
+    // Drag the diamond by its edge, down and left.
+    b.key(0x1Bu64, false, false)
+    drag(mut b, at(675.0, 220.0), at(575.0, 420.0))
+    let s = b.shapes[1]
+    assert near(s.a.x, 500.0) && near(s.a.y, 400.0)
+    let z = b.shapes[2].z
+    assert z.x > 480.0 && z.x < 600.0 && z.y > 380.0 && z.y < 480.0
     b.undo()
+    assert near(b.shapes[2].z.x, a.z.x) && near(b.shapes[2].z.y, a.z.y)
+    // Moving the arrow away on its own lets go.
+    b.key(0x1Bu64, false, false)
+    let m = between(b.shapes[2].a, b.shapes[2].z, 0.3)
+    drag(mut b, m, at(m.x, m.y + 150.0))
+    assert b.shapes[2].from.id == 0u32 && b.shapes[2].to.id == 0u32
+}
+
+test "a line's middle handle bends it" {
+    let b = fresh()
+    draw(mut b, .Line, at(300.0, 300.0), at(500.0, 300.0))
+    drag(mut b, at(400.0, 300.0), at(400.0, 350.0))
+    assert near(b.shapes[0].bow, 0.25)
+    let top = line_handles(b, b.shapes[0])[2]
+    assert near(top.x, 400.0) && near(top.y, 350.0)
+}
+
+test "picking: clicks, shift, groups and the lasso" {
+    let b = fresh()
+    draw(mut b, .Rect, at(200.0, 200.0), at(300.0, 280.0))
+    draw(mut b, .Rect, at(400.0, 200.0), at(500.0, 280.0))
+    draw(mut b, .Rect, at(600.0, 200.0), at(700.0, 280.0))
+    click(mut b, at(850.0, 450.0))
+    assert picked_count(b) == 0u64
+    // Inside an unfilled shape, a click picks and a drag draws a lasso.
+    click(mut b, at(250.0, 240.0))
+    assert b.shapes[0].on && picked_count(b) == 1u64
+    b.shift = true
+    click(mut b, at(400.0, 240.0))
+    b.shift = false
+    assert picked_count(b) == 2u64
+    b.key(0x47u64, true, false)
+    click(mut b, at(850.0, 450.0))
+    click(mut b, at(200.0, 240.0))
+    assert b.shapes[0].on && b.shapes[1].on && !b.shapes[2].on
+    click(mut b, at(850.0, 450.0))
+    drag(mut b, at(560.0, 150.0), at(760.0, 330.0))
+    assert !b.shapes[0].on && b.shapes[2].on
+}
+
+test "resizing keeps the opposite corner still and scales ink and text" {
+    let b = fresh()
+    draw(mut b, .Pen, at(300.0, 200.0), at(400.0, 300.0))
+    b.key(0x56u64, false, false)
+    click(mut b, at(350.0, 250.0))
+    let f = picked_frame(b)
+    let was = b.shapes[0].a
+    drag(mut b, at(f.x1, f.y1), at(f.x1 + 100.0, f.y1 + 100.0))
+    let s = b.shapes[0]
+    assert (s.a.x - was.x).abs() < 3.0 && (s.a.y - was.y).abs() < 3.0
+    assert s.z.x > 480.0 && s.z.y > 380.0
+    let t = fresh()
+    t.key(0x56u64, false, false)
+    t.double(at(300.0, 300.0))
+    write(mut t, "words")
+    t.key(0x1Bu64, false, false)
+    let size = t.shapes[0].font
+    let wide = t.shapes[0].z.x - t.shapes[0].a.x
+    let g = picked_frame(t)
+    drag(mut t, at(g.x1, g.y1), at(g.x1 + wide, g.y1))
+    assert t.shapes[0].font > size * 1.7
+}
+
+test "text: typing, moving the caret, replacing and deleting" {
+    let b = fresh()
+    b.key(0x54u64, false, false)
+    click(mut b, at(300.0, 300.0))
+    assert b.typing()
+    write(mut b, "ab cd")
+    b.key(0x25u64, false, false)
+    b.key(0x08u64, false, false)
+    assert b.shapes[0].text == [97u32, 98u32, 32u32, 100u32].to_vec()
+    b.key(0x25u64, true, true)
+    b.type_text([120u32])
+    b.key(0x24u64, false, false)
+    b.key(0x2Eu64, false, false)
+    b.key(0x23u64, false, false)
+    b.key(0x0Du64, false, false)
+    write(mut b, "z")
+    assert b.shapes[0].letters.len() == b.shapes[0].text.len() + 1u64
+    let two_lines = b.shapes[0].z.y - b.shapes[0].a.y
+    assert near(two_lines, 2.0 * LINE_HEIGHT * b.shapes[0].font)
+    b.key(0x41u64, true, false)
+    assert b.selected_text().len() == b.shapes[0].text.len()
+    b.key(0x08u64, false, false)
+    b.key(0x1Bu64, false, false)
+    // Text left empty disappears without leaving an undo step.
+    assert b.shapes.len() == 0u64 && b.past.len() == 0u64
+}
+
+test "a label wraps inside its shape and stays centred" {
+    let b = fresh()
+    draw(mut b, .Rect, at(300.0, 200.0), at(480.0, 340.0))
+    b.key(0x0Du64, false, false)
+    write(mut b, "several words that wrap")
+    b.key(0x1Bu64, false, false)
+    let s = b.shapes[0]
+    let rows = 1u64
+    for i in 1..s.letters.len() {
+        if s.letters[i].y > s.letters[i - 1u64].y { rows += 1u64 }
+        assert s.letters[i].x >= 300.0 && s.letters[i].x <= 480.0
+    }
+    assert rows >= 2u64
+    let middle = (s.letters[0].y + s.letters[s.letters.len() - 1u64].y) * 0.5
+    assert (middle - 270.0).abs() < s.font * 0.6
+}
+
+test "erasing sweeps up what it crosses, even between mouse positions" {
+    let b = fresh()
+    draw(mut b, .Line, at(300.0, 200.0), at(300.0, 400.0))
+    draw(mut b, .Line, at(600.0, 200.0), at(600.0, 400.0))
+    draw(mut b, .Line, at(300.0, 500.0), at(600.0, 500.0))
+    b.key(0x45u64, false, false)
+    b.down(at(200.0, 300.0), false)
+    b.moved(at(700.0, 300.0))
+    b.up()
+    assert b.shapes.len() == 1u64
     b.undo()
-    b.undo()
-    assert b.shapes.len() == 0u64
+    assert b.shapes.len() == 3u64
 }
 
 test "zooming keeps the point under the mouse still" {
@@ -87,15 +467,29 @@ test "zooming keeps the point under the mouse still" {
     b.pan(33.0, -71.0)
     let p = at(411.0, 97.0)
     let was = b.to_board(p)
-    b.wheel(p, 120.0, false, true)
-    b.wheel(p, 360.0, false, true)
-    b.wheel(p, -120.0, false, true)
+    for delta in [120.0f32, 360.0f32, -120.0f32, 30.0f32] {
+        b.wheel(p, delta, false, true)
+        while b.gliding() { b.step(16.0) }
+    }
     let now = b.to_board(p)
     assert near(was.x, now.x) && near(was.y, now.y)
-    for _ in 0..200u64 { b.wheel(p, 120.0, false, true) }
+    for _ in 0..200u64 { b.wheel(p, 60.0, false, true) }
     assert b.percent_now() == 2000u64
-    for _ in 0..400u64 { b.wheel(p, -120.0, false, true) }
+    for _ in 0..400u64 { b.wheel(p, -60.0, false, true) }
     assert b.percent_now() == 10u64
+}
+
+test "a scroll glides to exactly where it should" {
+    let b = fresh()
+    b.wheel(at(300.0, 300.0), 120.0, false, false)
+    b.wheel(at(300.0, 300.0), 120.0, false, false)
+    let frames = 0u64
+    while b.gliding() {
+        b.step(8.3)
+        frames += 1u64
+    }
+    assert near(b.cam.y, -168.0)
+    assert frames > 5u64 && frames < 60u64
 }
 
 test "holding Space pans instead of drawing" {
@@ -107,25 +501,73 @@ test "holding Space pans instead of drawing" {
     assert near(b.cam.x, -50.0) && near(b.cam.y, -30.0)
 }
 
-test "toolbar clicks pick tools and never draw" {
-    let b = fresh()
-    // The rectangle button is the third of the 215-wide bar centred in the window.
-    b.down(at(212.0 + 6.0 + 95.0, 39.0), false)
-    b.up()
-    assert b.tool == .Rect && b.shapes.len() == 0u64
-    b.down(at(212.0 + 6.0 + 19.0, 39.0), false)
-    b.up()
-    assert b.tool == .Hand
+test "every button does something sensible and never draws" {
+    for w in [1000.0f32, 700.0f32] {
+        let b = fresh()
+        b.resize(w, 640.0)
+        draw(mut b, .Rect, at(300.0, 200.0), at(420.0, 280.0))
+        press(mut b, MORE)
+        let all = bars(b)
+        for i in 0..all.len() {
+            // Bars neither overlap nor leave the window.
+            let a = bar_area(b, all[i])
+            assert a.x0 >= 0.0 && a.x1 <= w && a.y0 >= 0.0 && a.y1 <= 640.0
+            for j in 0..i {
+                let c = bar_area(b, all[j])
+                assert a.x0 >= c.x1 || a.x1 <= c.x0 || a.y0 >= c.y1 || a.y1 <= c.y0
+            }
+            for j in 0..all[i].ids.len() {
+                let id = all[i].ids[j]
+                if id == GAP { continue }
+                let r = button(b, id)
+                assert hit(b, at((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5)) == id
+                if id != LEVEL && (id < INKS || id >= FILLS) { assert !button_name(b, id).is_empty() }
+            }
+        }
+        for id in 1..DELETE {
+            let r = button(b, id)
+            if r.x1 > r.x0 && id != UNDO && id != DUPLICATE {
+                click(mut b, at((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5))
+                assert b.shapes.len() == 1u64
+            }
+        }
+    }
 }
 
-test "a stray click leaves no rectangle, but a pen click leaves a dot" {
+test "a stray click leaves no shape, but a pen click leaves a dot" {
     let b = fresh()
-    b.key(0x52u64, false, false)
-    b.down(at(200.0, 200.0), false)
-    b.up()
+    use_tool(mut b, .Rect)
+    click(mut b, at(200.0, 200.0))
     assert b.shapes.len() == 0u64
-    b.key(0x50u64, false, false)
-    b.down(at(200.0, 200.0), false)
-    b.up()
+    use_tool(mut b, .Pen)
+    click(mut b, at(200.0, 200.0))
     assert b.shapes.len() == 1u64
+}
+
+test "copies are independent and keep their arrows" {
+    let b = fresh()
+    draw(mut b, .Rect, at(200.0, 200.0), at(300.0, 280.0))
+    draw(mut b, .Rect, at(600.0, 200.0), at(700.0, 280.0))
+    draw(mut b, .Arrow, at(290.0, 240.0), at(610.0, 240.0))
+    b.key(0x41u64, true, false)
+    assert b.copy_picked()
+    b.paste()
+    assert b.shapes.len() == 6u64 && picked_count(b) == 3u64
+    assert b.shapes[5].from.id == b.shapes[3].id && b.shapes[5].to.id == b.shapes[4].id
+    for i in 0..6u64 { for j in 0..i { assert b.shapes[i].id != b.shapes[j].id } }
+}
+
+test "a picture holds the drawing and none of the interface" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        assert b.picture().is_none()
+        b.style = Style { color: 2, fill: 2, size: 1, line: 0 }
+        draw(mut b, .Rect, at(300.0, 200.0), at(400.0, 280.0))
+        let .Some(p) = b.picture() else { assert false; return }
+        assert p.w > 280u64 && p.w < 320u64
+        assert p.pixels[0] == b.paper()
+        assert p.pixels[(p.h / 2u64) * p.w + p.w / 2u64] != b.paper()
+        // The board itself is untouched.
+        assert b.shapes.len() == 1u64 && b.glyphs.len() > 100u64
+    }
 }

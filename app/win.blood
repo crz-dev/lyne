@@ -29,7 +29,43 @@ pub struct Track { size: u32 = 24, flags: u32 = 2, hwnd: u64, hover: u32 = 0, pa
 @repr(C) @derive(Copy)
 pub struct Placement { size: u32 = 44, flags: u32 = 0, show: u32 = 0, min: Spot = Spot {}, max: Spot = Spot {}, normal: Rect = Rect {} }
 
+/// MOUSEMOVEPOINT.
+@repr(C) @derive(Copy)
+pub struct Seen { x: i32 = 0, y: i32 = 0, time: u32 = 0, pad: u32 = 0, extra: u64 = 0 }
+
+/// POINTER_PEN_INFO.
+@repr(C) @derive(Copy)
+pub struct Pen {
+    kind: u32 = 0, id: u32 = 0, frame: u32 = 0, flags: u32 = 0, device: u64 = 0, hwnd: u64 = 0
+    at: Spot = Spot {}, fine: Spot = Spot {}, raw: Spot = Spot {}, raw_fine: Spot = Spot {}
+    time: u32 = 0, history: u32 = 0, data: i32 = 0, keys: u32 = 0, clock: u64 = 0, change: i32 = 0, pad: u32 = 0
+    pen_flags: u32 = 0, mask: u32 = 0, pressure: u32 = 0, turn: u32 = 0, tilt_x: i32 = 0, tilt_y: i32 = 0
+}
+
+/// GLYPHMETRICS.
+@repr(C) @derive(Copy)
+pub struct Metrics { w: u32 = 0, h: u32 = 0, x: i32 = 0, y: i32 = 0, step_x: i16 = 0, step_y: i16 = 0 }
+
+/// MAT2: the identity, as pairs of a fraction and a whole number.
+@repr(C) @derive(Copy)
+pub struct Matrix { a: u16 = 0, xx: i16 = 1, b: u16 = 0, xy: i16 = 0, c: u16 = 0, yx: i16 = 0, d: u16 = 0, yy: i16 = 1 }
+
 pub extern service Sys {
+    fn mouse_trail(size: u32, from: Seen, @ptr mut out: [Seen], count: i32, how: u32) -> i32 = "GetMouseMovePointsEx";
+    fn pointer_type(id: u32, @ptr mut kind: [u32]) -> i32 = "GetPointerType";
+    fn pen_history(id: u32, @ptr mut count: [u32], @ptr mut out: [Pen]) -> i32 = "GetPointerPenInfoHistory";
+    fn glyph(dc: u64, code: u32, format: u32, mut m: Metrics, size: u32, @ptr mut out: [u8], turn: Matrix) -> u32 = "GetGlyphOutlineW";
+    fn glyph_index(dc: u64, @ptr text: [u16], n: i32, @ptr mut out: [u16], flags: u32) -> u32 = "GetGlyphIndicesW";
+    fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard";
+    fn close_clipboard() -> i32 = "CloseClipboard";
+    fn empty_clipboard() -> i32 = "EmptyClipboard";
+    fn put_clipboard(format: u32, data: u64) -> u64 = "SetClipboardData";
+    fn get_clipboard(format: u32) -> u64 = "GetClipboardData";
+    fn clipboard_count() -> u32 = "GetClipboardSequenceNumber";
+    fn lock(memory: u64) -> u64 = "GlobalLock";
+    fn unlock(memory: u64) -> i32 = "GlobalUnlock";
+    fn free(memory: u64) -> u64 = "GlobalFree";
+    fn memory_size(memory: u64) -> u64 = "GlobalSize";
     fn mutex(security: u64, own: i32, name: u64) -> u64 = "CreateMutexW";
     fn error() -> u32 = "GetLastError";
     fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
@@ -53,12 +89,6 @@ pub extern service Sys {
     fn set_cursor(cursor: u64) -> u64 = "SetCursor";
     fn flush() -> i32 = "DwmFlush";
     fn font(h: i32, w: i32, slant: i32, turn: i32, weight: i32, italic: u32, under: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, family: u32, name: u64) -> u64 = "CreateFontW";
-    fn text_color(dc: u64, color: u32) -> u32 = "SetTextColor";
-    fn text_back(dc: u64, color: u32) -> u32 = "SetBkColor";
-    fn text_size(dc: u64, @ptr s: [u16], n: i32, mut size: Spot) -> i32 = "GetTextExtentPoint32W";
-    fn text_out(dc: u64, x: i32, y: i32, @ptr s: [u16], n: i32) -> i32 = "TextOutW";
-    fn read(dc: u64, bitmap: u64, start: u32, lines: u32, @ptr mut pixels: [u32], mut info: Bitmap, usage: u32) -> i32 = "GetDIBits";
-    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
     fn begin_paint(hwnd: u64, mut p: Paint) -> u64 = "BeginPaint";
     fn end_paint(hwnd: u64, p: Paint) -> i32 = "EndPaint";
     fn stock(id: i32) -> u64 = "GetStockObject";

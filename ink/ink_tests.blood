@@ -1,69 +1,129 @@
 namespace ink
 
-priv fn one(s: Seg) -> Vec<u32> {
-    let v = Vec.filled<u32>(400u64, 7u32)
-    band(mut v, 20u64, 0u64, 0u64, 20u64, 0u32, [s], Scene {}, [])
+priv fn scene_of(segs: Vec<Seg>, fill: bool, alpha: f32) -> Scene {
+    let s = Scene { paper: 0xFF000000u32 }
+    let m = Mark { from: 0, to: segs.len(), ink: 0xFFFFFFFFu32, alpha, fill, x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
+    for i in 0..segs.len() {
+        let g = segs[i]
+        let r = high(g.r0, g.r1) + 1.0
+        m.x0 = low(m.x0, low(g.x0, g.x1) - r)
+        m.y0 = low(m.y0, low(g.y0, g.y1) - r)
+        m.x1 = high(m.x1, high(g.x0, g.x1) + r)
+        m.y1 = high(m.y1, high(g.y0, g.y1) + r)
+        s.segs.push(g)
+    }
+    s.under.push(m)
+    s
+}
+
+/// A 40 by 40 frame.
+priv fn draw(s: Scene) -> Vec<u32> {
+    let v = Vec.filled<u32>(1600u64, 7u32)
+    let cover = scratch(40u64, 40u64)
+    band(mut v, 40u64, 0u64, 0u64, 40u64, s, [0u32], mut cover)
+    // The next mark relies on finding it clean.
+    for i in 0..cover.len() { assert cover[i] == 0.0 }
     v
 }
 
-test "a stroke fills its middle and leaves the far corner alone" {
-    let v = one(Seg { x0: 4.0, y0: 10.0, x1: 16.0, y1: 10.0, r: 2.0, ink: 0xFFFFFFFFu32 })
-    assert v[10u64 * 20u64 + 10u64] == 0xFFFFFFFFu32
-    assert v[0] == 0u32
-}
+priv fn line(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Seg { Seg { x0, y0, r0: r, x1, y1, r1: r } }
 
-test "edges are smooth" {
-    let v = one(Seg { x0: 4.0, y0: 4.0, x1: 16.0, y1: 13.0, r: 1.5, ink: 0xFFFFFFFFu32 })
-    let soft = 0u64
-    for i in 0..400u64 { if v[i] != 0u32 && v[i] != 0xFFFFFFFFu32 { soft += 1 } }
-    assert soft > 8u64
-}
+priv fn lit(v: Vec<u32>, x: u64, y: u64) -> u32 { v[y * 40u64 + x] & 0xFFu32 }
 
-test "strokes outside the frame are clipped" {
-    let v = one(Seg { x0: -500.0, y0: -500.0, x1: 900.0, y1: 900.0, r: 3.0, ink: 0xFF0000FFu32 })
-    assert v[10u64 * 20u64 + 10u64] == 0xFF0000FFu32
-    let far = one(Seg { x0: 5000.0, y0: 5000.0, x1: 9000.0, y1: 9000.0, r: 3.0, ink: 0xFF0000FFu32 })
-    for i in 0..400u64 { assert far[i] == 0u32 }
-}
-
-test "bands match a frame drawn in one piece" {
-    let s = Seg { x0: 1.0, y0: 2.0, x1: 18.0, y1: 17.0, r: 2.5, ink: 0xFFABCDEFu32 }
-    let whole = one(s)
-    for b in 0..4u64 {
-        let part = Vec.filled<u32>(100u64, 0u32)
-        band(mut part, 20u64, b * 5u64, 0u64, 20u64, 0u32, [s], Scene {}, [])
-        for i in 0..100u64 { assert part[i] == whole[b * 100u64 + i] }
+priv fn polygon(xy: [f32]) -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    let n = xy.len() / 2u64
+    for i in 0..n {
+        let j = (i + 1u64) % n
+        out.push(Seg { x0: xy[i * 2u64], y0: xy[i * 2u64 + 1u64], x1: xy[j * 2u64], y1: xy[j * 2u64 + 1u64] })
     }
+    out
 }
 
-test "blended pixels stay opaque" {
-    assert mix(0xFF000000u32, 0xFFFFFFFFu32, 128u32) == 0xFF7F7F7Fu32
-    assert mix(0xFF111113u32, 0xFFEBEBF0u32, 0u32) == 0xFF111113u32
+test "a stroke fills its middle, has soft edges, and leaves the far corner alone" {
+    let v = draw(scene_of([line(4.0, 4.0, 30.0, 23.0, 2.0)], false, 1.0))
+    assert lit(v, 17u64, 13u64) == 255u32
+    assert lit(v, 39u64, 0u64) == 0u32
+    let soft = 0u64
+    for i in 0..1600u64 { if (v[i] & 0xFFu32) > 0u32 && (v[i] & 0xFFu32) < 255u32 { soft += 1 } }
+    assert soft > 12u64
 }
 
-test "a line split into joined pieces has the same smooth edges as one line" {
-    let a = Seg { x0: 3.0, y0: 4.3, x1: 17.0, y1: 4.3, r: 1.2, ink: 0xFFFFFFFFu32 }
+test "a stroke tapers" {
+    let v = draw(scene_of([Seg { x0: 4.0, y0: 20.0, r0: 1.0, x1: 34.0, y1: 20.0, r1: 7.0 }], false, 1.0))
+    assert lit(v, 32u64, 15u64) == 255u32
+    assert lit(v, 6u64, 15u64) == 0u32
+}
+
+test "a see-through stroke is no darker where it crosses itself" {
+    let v = draw(scene_of([line(5.0, 20.0, 35.0, 20.0, 3.0), line(35.0, 20.0, 20.0, 5.0, 3.0), line(20.0, 5.0, 20.0, 35.0, 3.0)], false, 0.5))
+    assert lit(v, 20u64, 20u64) == lit(v, 10u64, 20u64)
+    assert lit(v, 20u64, 20u64) == lit(v, 20u64, 32u64)
+}
+
+test "a line split into pieces looks the same as one line" {
     let parts: Vec<Seg> = []
-    for i in 0..7u64 { parts.push(Seg { x0: 3.0 + i.to_f32() * 2.0, x1: 5.0 + i.to_f32() * 2.0, ..a }) }
-    join(mut parts, 0u64)
-    let split = Vec.filled<u32>(400u64, 0u32)
-    band(mut split, 20u64, 0u64, 0u64, 20u64, 0u32, parts, Scene {}, [])
-    let whole = one(a)
-    for i in 0..400u64 {
+    for i in 0..10u64 { parts.push(line(5.0 + i.to_f32() * 3.0, 20.3, 8.0 + i.to_f32() * 3.0, 20.3, 1.2)) }
+    let split = draw(scene_of(parts, false, 1.0))
+    let whole = draw(scene_of([line(5.0, 20.3, 35.0, 20.3, 1.2)], false, 1.0))
+    for i in 0..1600u64 {
         let p = split[i] & 0xFFu32
         let q = whole[i] & 0xFFu32
         assert (if p > q { p - q } else { q - p }) <= 2u32
     }
 }
 
-test "a sharp corner has no gap" {
-    let parts: Vec<Seg> = [
-        Seg { x0: 4.0, y0: 15.0, x1: 10.0, y1: 5.0, r: 2.0, ink: 0xFFFFFFFFu32 },
-        Seg { x0: 10.0, y0: 5.0, x1: 16.0, y1: 15.0, r: 2.0, ink: 0xFFFFFFFFu32 },
-    ]
-    join(mut parts, 0u64)
-    let v = Vec.filled<u32>(400u64, 0u32)
-    band(mut v, 20u64, 0u64, 0u64, 20u64, 0u32, parts, Scene {}, [])
-    // Around the tip, and just above it.
-    for x in 9..11u64 { for y in 4..6u64 { assert v[y * 20u64 + x] == 0xFFFFFFFFu32 } }
+test "a filled shape covers exactly its area, in either direction, holes included" {
+    // Half of the first and last columns are inside.
+    let v = draw(scene_of(polygon([4.5, 5.0, 20.5, 5.0, 20.5, 30.0, 4.5, 30.0]), true, 1.0))
+    assert lit(v, 10u64, 10u64) == 255u32
+    assert lit(v, 4u64, 10u64) > 120u32 && lit(v, 4u64, 10u64) < 135u32
+    assert lit(v, 20u64, 10u64) > 120u32 && lit(v, 20u64, 10u64) < 135u32
+    assert lit(v, 21u64, 10u64) == 0u32 && lit(v, 10u64, 30u64) == 0u32
+    let ring = polygon([2.0, 2.0, 38.0, 2.0, 38.0, 38.0, 2.0, 38.0])
+    let hole = polygon([10.0, 10.0, 10.0, 30.0, 30.0, 30.0, 30.0, 10.0])
+    for i in 0..hole.len() { ring.push(hole[i]) }
+    let r = draw(scene_of(ring, true, 1.0))
+    assert lit(r, 5u64, 20u64) == 255u32
+    assert lit(r, 20u64, 20u64) == 0u32
+    assert lit(r, 34u64, 20u64) == 255u32
+    // A slanted edge that crosses many pixels in each row.
+    let t = draw(scene_of(polygon([2.0, 10.0, 38.0, 14.0, 2.0, 14.0]), true, 1.0))
+    let sum = 0u64
+    for i in 0..1600u64 { sum += (t[i] & 0xFFu32).to_u64() }
+    assert sum > 71u64 * 255u64 && sum < 73u64 * 255u64
+}
+
+test "marks beyond the frame are clipped" {
+    let v = draw(scene_of([line(-500.0, -500.0, 900.0, 900.0, 3.0)], false, 1.0))
+    assert lit(v, 20u64, 20u64) == 255u32
+    let far = draw(scene_of([line(5000.0, 5000.0, 9000.0, 9000.0, 3.0)], false, 1.0))
+    for i in 0..1600u64 { assert far[i] == 0xFF000000u32 }
+    let f = draw(scene_of(polygon([-900.0, -900.0, 900.0, -900.0, 900.0, 900.0, -900.0, 900.0]), true, 1.0))
+    for i in 0..1600u64 { assert f[i] == 0xFFFFFFFFu32 }
+}
+
+test "any part redrawn alone matches the whole frame" {
+    for fill in [false, true] {
+        let segs: Vec<Seg> = if fill { polygon([-3.0, 5.2, 36.7, 1.1, 30.3, 38.6, 9.4, 33.3]) } else { [line(1.0, 2.0, 37.0, 31.0, 2.5), Seg { x0: 37.0, y0: 31.0, r0: 2.5, x1: 3.0, y1: 36.0, r1: 0.7 }].to_vec() }
+        let s = scene_of(segs, fill, 0.8)
+        s.dots = Dots { x: -3.3, y: 2.4, step: 7.7, size: 2, ink: 0xFF333333u32 }
+        let whole = draw(s)
+        for top in 0..8u64 {
+            for x0 in 0..13u64 {
+                let part = Vec.filled<u32>(200u64, 0u32)
+                let cover = scratch(5u64, 2u64)
+                band(mut part, 40u64, top * 5u64, x0 * 3u64, x0 * 3u64 + 2u64, s, [0u32], mut cover)
+                for i in 0..200u64 {
+                    let x = i % 40u64
+                    if x >= x0 * 3u64 && x < x0 * 3u64 + 2u64 { assert part[i] == whole[top * 200u64 + i] }
+                }
+            }
+        }
+    }
+}
+
+test "blended pixels stay opaque" {
+    assert mix(0xFF000000u32, 0xFFFFFFFFu32, 128u32) == 0xFF7F7F7Fu32
+    assert mix(0xFF111113u32, 0xFFEBEBF0u32, 0u32) == 0xFF111113u32
 }

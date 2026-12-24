@@ -7,50 +7,72 @@ Invoke-Expression $src.Substring($from, $to - $from)
 # Keep away from the real saved board.
 $env:LYNE_DATA = Join-Path ([IO.Path]::GetTempPath()) "lyne-demo-$PID"
 $p = Start-Process "$PSScriptRoot\..\build\lyne.exe" -PassThru
+trap { if ($p -and -not $p.HasExited) { $p.Kill() }; break }
 $h = [IntPtr]::Zero; $sw = [Diagnostics.Stopwatch]::StartNew()
 while ($h -eq [IntPtr]::Zero -and $sw.ElapsedMilliseconds -lt 15000) { $h = [LyneProbe]::Find($p.Id) }
 if ($h -eq [IntPtr]::Zero) { throw 'no window' }
 function At($x, $y) { [IntPtr](([int]$y -shl 16) -bor ([int]$x -band 0xFFFF)) }
 function Send($m, $w, $x, $y) { [void][LyneProbe]::PostMessage($h, $m, [IntPtr]$w, (At $x $y)) }
 function Click($x, $y) { Send 0x201 1 $x $y; Send 0x202 0 $x $y; Start-Sleep -Milliseconds 30 }
-function Stroke([double[]]$xy) {
+function Stroke([double[]]$xy, [double]$Step = 7) {
   Send 0x201 1 $xy[0] $xy[1]
   for ($i = 2; $i -lt $xy.Count; $i += 2) {
     $x0 = $xy[$i-2]; $y0 = $xy[$i-1]; $dx = $xy[$i] - $x0; $dy = $xy[$i+1] - $y0
-    $n = [math]::Max(1, [int]([math]::Sqrt($dx*$dx + $dy*$dy) / 7))
+    $n = [math]::Max(1, [int]([math]::Sqrt($dx*$dx + $dy*$dy) / $Step))
     foreach ($s in 1..$n) { Send 0x200 1 ($x0 + $dx*$s/$n) ($y0 + $dy*$s/$n); Start-Sleep -Milliseconds 1 }
   }
   Send 0x202 0 $xy[-2] $xy[-1]; Start-Sleep -Milliseconds 15
 }
+# A curve through a function of t from 0 to 1.
+function Curve([scriptblock]$f, [int]$n = 60) { $xy = foreach ($i in 0..$n) { & $f ($i / $n) }; Stroke $xy 1000 }
+function Key([int]$code) { Send 0x100 $code 0 0; Send 0x101 $code 0 0; Start-Sleep -Milliseconds 15 }
+function Write-Text($text) { foreach ($c in $text.ToCharArray()) { if ($c -eq "`n") { Key 13 } else { [void][LyneProbe]::PostMessage($h, 0x102, [IntPtr][int]$c, [IntPtr]0) } }; Start-Sleep -Milliseconds 40 }
+function Label($text) { Key 13; Write-Text $text; Key 27 }
+# Clicks a style button: 'ink' 0-7, 'size', 'line' or 'fill' 0-2. The bar's width depends on which groups it shows.
+function Look($what, [int]$n, [bool]$Lined = $true, [bool]$Closed = $true, [bool]$Picked = $false) {
+  $wide = 12 + 216 + 13 + 96 + $(if ($Lined) { 109 }) + $(if ($Closed) { 109 }) + $(if ($Picked) { 77 })
+  $x = [math]::Floor(($w - $wide) / 2) + 6
+  $x += switch ($what) { 'ink' { 27 * $n + 13 } 'size' { 229 + 32 * $n + 16 } 'line' { 338 + 32 * $n + 16 } 'fill' { 338 + $(if ($Lined) { 109 }) + 32 * $n + 16 } }
+  Click $x ($tall - 36)
+}
 function Shoot($path) { Start-Sleep -Milliseconds 250; $b = [LyneProbe]::Grab($h); $b.Save($path); $b.Dispose() }
 Start-Sleep -Milliseconds 400
-$b = [LyneProbe]::Grab($h); $w = $b.Width; $b.Dispose()
-$bar = [math]::Floor(($w - 215) / 2)
+$b = [LyneProbe]::Grab($h); $w = $b.Width; $tall = $b.Height; $b.Dispose()
 Shoot ($Shot -replace '\.png$', '-empty.png')
-# Rectangles
-Click ($bar + 101) 39
-Stroke 190,330,420,450; Stroke 760,330,990,450; Stroke 475,560,705,660
-# Pen: arrows, then handwriting
-Click ($bar + 63) 39
-Stroke 432,388,500,376,590,374,680,380,746,390; Stroke 728,376,747,390,729,405
-Stroke 872,462,870,486,862,512,848,538,828,560,802,580,772,595,746,603,722,606; Stroke 741,590,721,607,745,617
-Stroke 306,462,308,486,316,512,330,538,350,560,376,580,406,595,432,603,458,606; Stroke 436,592,459,607,434,617
-Stroke 262,372,262,400,264,414,272,416
-Stroke 284,384,288,402,297,406,308,384; Stroke 309,384,304,412,294,430,280,428
-Stroke 320,384,321,412; Stroke 321,396,329,386,338,390,339,412
-Stroke 351,400,367,396,366,386,356,384,349,398,354,412,370,408
-Stroke 846,392,847,414; Stroke 846,378,847,380
-Stroke 862,390,863,414; Stroke 863,400,870,391,879,392,881,414
-Stroke 897,370,898,414; Stroke 915,388,899,402,917,414
-Stroke 562,610,582,632,622,588
-Send 0x200 0 600 300
+# Boxes with labels
+Key 0x52; Look ink 6; Look fill 2
+Stroke 150,190,350,300; Label 'Idea'
+Key 0x4F; Look ink 5; Look fill 1
+Stroke 500,170,720,310; Label 'Sketch it'
+Key 0x44; Look ink 3; Look fill 2
+Stroke 850,160,1050,330; Label 'Good?'
+# Arrows that stick
+Key 0x41; Look ink 0 $true $false
+Stroke 340,245,515,240; Key 0x41; Stroke 705,240,870,245
+Key 0x41; Stroke 950,325,610,300; Stroke 780,342,790,410
+Key 0x1B; Key 0x54; Click 820 440; Write-Text 'not yet'; Key 27
+# Extra shapes
+Key 0x53; $bar = [math]::Floor(($w - 494) / 2); $row = [math]::Floor($bar + 228 - 120)
+Click ($row + 6 + 38*3 + 19) 97; Look ink 7; Look fill 2; Stroke 130,430,330,560; Label 'cloud'
+Key 0x53; Click ($row + 6 + 38*4 + 19) 97; Look ink 4; Look fill 0; Stroke 400,430,520,570
+Key 0x53; Click ($row + 6 + 38*2 + 19) 97; Look ink 2; Look fill 2; Stroke 980,430,1090,540
+# Marker, then pen
+Key 0x4D; Look ink 4 $false $false; Stroke 610,508,800,504
+Key 0x50; Look ink 0 $false $false
+Curve { param($t) (590 + 230 * $t); (505 + 22 * [math]::Sin($t * 19) * (1 - 0.4 * $t)) } 110
+Curve { param($t) $a = $t * 6.28 * 2.6; (900 + $a * 2.6 * [math]::Cos($a)); (540 + $a * 2.6 * [math]::Sin($a)) } 130
+Send 0x200 0 600 380
 Shoot $Shot
-# Undo twice from the toolbar, redo twice: the picture must come back exactly.
+# Undo everything from the toolbar, redo it all: the picture must come back exactly.
 $a = [LyneProbe]::Grab($h)
-1..2 | % { Click ($bar + 152) 39 }; Start-Sleep -Milliseconds 100; $u = [LyneProbe]::Grab($h)
-1..2 | % { Click ($bar + 190) 39 }; Send 0x200 0 600 300; Start-Sleep -Milliseconds 150; $r = [LyneProbe]::Grab($h)
+$undo = 14 + 6 + 32 + 54 + 32 + 13 + 16
+1..60 | % { Send 0x201 1 $undo ($tall - 36); Send 0x202 0 $undo ($tall - 36) }; Start-Sleep -Milliseconds 300; $u = [LyneProbe]::Grab($h)
+1..60 | % { Send 0x201 1 ($undo + 32) ($tall - 36); Send 0x202 0 ($undo + 32) ($tall - 36) }; Send 0x200 0 600 380; Start-Sleep -Milliseconds 300; $r = [LyneProbe]::Grab($h)
 function Compare-Shot($m, $n) { $c = 0; for ($y = 0; $y -lt $m.Height; $y += 2) { for ($x = 0; $x -lt $m.Width; $x += 2) { if ($m.GetPixel($x, $y) -ne $n.GetPixel($x, $y)) { $c++ } } }; $c }
 "undo changed $(Compare-Shot $a $u) sampled pixels; undo + redo left $(Compare-Shot $a $r) different"
+# Picked: a move takes the arrow along.
+Key 0x56; Stroke 610,190,640,215; Send 0x200 0 600 390; Shoot ($Shot -replace '\.png$', '-picked.png')
+Key 0x1B; Click ($w - 14 - 6 - 18) 39; Send 0x200 0 600 390; Shoot ($Shot -replace '\.png$', '-light.png'); Click ($w - 14 - 6 - 18) 39; Send 0x200 0 600 390
 # Ctrl + wheel, both ways, over the middle of the window, then a plain scroll.
 Add-Type -Name N -Namespace W -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; } [DllImport("user32")] public static extern bool ClientToScreen(IntPtr h, ref P p);'
 $q = New-Object W.N+P; $q.X = 590; $q.Y = 480; [void][W.N]::ClientToScreen($h, [ref]$q)

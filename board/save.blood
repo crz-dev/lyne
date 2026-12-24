@@ -1,12 +1,14 @@
-/// The save file: a short header, every shape, then a checksum. All numbers are little-endian.
+/// The save file. All numbers are 32 bits and little-endian:
 ///
-///   "LYNE", version, tool, camera x, camera y, zoom, window (left, top, right, bottom, maximised),
-///   shape count, then for each shape: ink, half-thickness, point count, points (x, y)
+///   "LYNE", version, tool, look (1 light, 2 dots), style, camera x, camera y, zoom,
+///   window (left, top, right, bottom, maximised), number of glyphs, number of shapes,
+///   the glyphs, the shapes, then a 64-bit checksum.
+///
+/// The glyphs of every character used are saved too, so opening a board never waits for a font.
 namespace board
 
 priv const MAGIC: u32 = 0x454E594C
-priv const VERSION: u32 = 1
-priv const HEADER: u64 = 48
+priv const VERSION: u32 = 2
 
 /// Where the window was. Empty (`right <= left`) means unknown.
 @derive(Copy, Eq, Show)
@@ -25,66 +27,199 @@ priv fn checksum(bytes: [u8], end: u64) -> u64 {
     h
 }
 
+priv fn tool_number(t: Tool) -> u32 {
+    match t { .Select => 0u32, .Hand => 1u32, .Eraser => 2u32, .Draw { kind } => 16u32 + number(kind).to_u32() }
+}
+
+priv fn put_style(mut out: std.bytes.Bytes, s: Style) { out.push_u32_le(s.color | (s.fill << 8u32) | (s.size << 16u32) | (s.line << 24u32)) }
+priv fn put_pt(mut out: std.bytes.Bytes, p: Pt) {
+    out.push_u32_le(p.x.to_bits())
+    out.push_u32_le(p.y.to_bits())
+}
+
 pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_u32_le(MAGIC)
     out.push_u32_le(VERSION)
-    out.push_u32_le(match b.tool { .Hand => 0u32, .Pen => 1u32, .Rect => 2u32 })
+    out.push_u32_le(tool_number(b.tool))
+    out.push_u32_le((if b.light { 1u32 } else { 0u32 }) | (if b.dots { 2u32 } else { 0u32 }))
+    put_style(mut out, b.style)
     for v in [b.cam.x, b.cam.y, b.zoom] { out.push_u32_le(v.to_bits()) }
     for v in [place.left, place.top, place.right, place.bottom] { out.push_u32_le((v.to_i64() & 0xFFFFFFFFi64).to_u32()) }
     out.push_u32_le(if place.maximised { 1u32 } else { 0u32 })
-    out.push_u32_le(b.shapes.len().to_u32())
+    let used = Set.new<u32>()
+    let codes: Vec<u32> = []
     for i in 0..b.shapes.len() {
-        out.push_u32_le(b.shapes[i].ink)
-        out.push_u32_le(b.shapes[i].r.to_bits())
-        let n = b.shapes[i].pts.len()
-        out.push_u32_le(n.to_u32())
-        for j in 0..n {
-            let p = b.shapes[i].pts[j]
-            out.push_u32_le(p.x.to_bits())
-            out.push_u32_le(p.y.to_bits())
+        for j in 0..b.shapes[i].text.len() {
+            let c = b.shapes[i].text[j]
+            if !used.contains(c) && b.glyphs.contains(c) {
+                let _ = used.insert(c)
+                codes.push(c)
+            }
         }
+    }
+    out.push_u32_le(codes.len().to_u32())
+    out.push_u32_le(b.shapes.len().to_u32())
+    for i in 0..codes.len() {
+        if b.glyphs.get_view(codes[i]) is .Some(g) {
+            out.push_u32_le(codes[i])
+            out.push_u32_le(g.wide.to_bits())
+            out.push_u32_le(g.pts.len().to_u32())
+            out.push_u32_le(g.ends.len().to_u32())
+            for j in 0..g.pts.len() { put_pt(mut out, g.pts[j]) }
+            for j in 0..g.ends.len() { out.push_u32_le(g.ends[j]) }
+        }
+    }
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        out.push_u32_le(s.id)
+        out.push_u32_le(s.group)
+        out.push_u32_le(number(s.kind).to_u32())
+        put_style(mut out, s.style)
+        out.push_u32_le(s.seed)
+        put_pt(mut out, s.a)
+        put_pt(mut out, s.z)
+        out.push_u32_le(s.bow.to_bits())
+        out.push_u32_le(s.font.to_bits())
+        for e in [s.from, s.to] {
+            out.push_u32_le(e.id)
+            out.push_u32_le(e.u.to_bits())
+            out.push_u32_le(e.v.to_bits())
+        }
+        out.push_u32_le(s.pts.len().to_u32())
+        out.push_u32_le(s.text.len().to_u32())
+        for j in 0..s.pts.len() {
+            put_pt(mut out, s.pts[j])
+            out.push_u32_le(s.press[j].to_bits())
+        }
+        for j in 0..s.text.len() { out.push_u32_le(s.text[j]) }
     }
     let sum = checksum(out.view_of(), out.len())
     out.push_u64_le(sum)
     out
 }
 
+/// Reads one number after another. Reading past the end, or a number that makes no sense, sets `bad`.
+@derive(Copy)
+priv struct Reader { at: u64 = 0, end: u64, bad: bool = false }
+
+priv fn next(mut r: Reader, bytes: [u8]) -> u32 {
+    if r.at + 4u64 > r.end {
+        r.bad = true
+        return 0u32
+    }
+    r.at += 4u64
+    std.bytes.load_u32_le(bytes, r.at - 4u64)
+}
+
+priv fn next_f32(mut r: Reader, bytes: [u8]) -> f32 {
+    let v = std.f32.from_bits(next(mut r, bytes))
+    if !v.is_finite() || v.abs() > 1.0e9 {
+        r.bad = true
+        return 0.0
+    }
+    v
+}
+
+priv fn next_pt(mut r: Reader, bytes: [u8]) -> Pt {
+    let x = next_f32(mut r, bytes)
+    Pt { x, y: next_f32(mut r, bytes) }
+}
+
+priv fn next_i32(mut r: Reader, bytes: [u8]) -> i32 {
+    let v = next(mut r, bytes).to_i64()
+    (if v >= 0x80000000i64 { v - 0x100000000i64 } else { v }).to_i32()
+}
+
+/// A count of things that each take at least `size` numbers.
+priv fn next_count(mut r: Reader, bytes: [u8], size: u64) -> u64 {
+    let n = next(mut r, bytes).to_u64()
+    if r.bad || n * size * 4u64 > r.end - r.at {
+        r.bad = true
+        return 0u64
+    }
+    n
+}
+
+priv fn next_style(mut r: Reader, bytes: [u8]) -> Style {
+    let v = next(mut r, bytes)
+    let s = Style { color: v & 0xFFu32, fill: (v >> 8u32) & 0xFFu32, size: (v >> 16u32) & 0xFFu32, line: v >> 24u32 }
+    if s.color.to_u64() >= COLORS || s.fill > 2u32 || s.size > 2u32 || s.line > 2u32 { r.bad = true }
+    s
+}
+
 /// Reads a save file for a display with `k` pixels per interface unit. `.None` if it is damaged,
 /// or was written by a newer lyne.
 pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
-    if bytes.len() < HEADER + 8u64 || bytes.len() % 4u64 != 0u64 { return .None }
+    if bytes.len() < 68u64 || bytes.len() % 4u64 != 0u64 { return .None }
     let end = bytes.len() - 8u64
     if std.bytes.load_u32_le(bytes, 0u64) != MAGIC || std.bytes.load_u32_le(bytes, 4u64) != VERSION { return .None }
     if std.bytes.load_u64_le(bytes, end) != checksum(bytes, end) { return .None }
+    let r = Reader { at: 8, end }
     let b = Board.new(k)
-    b.tool = match std.bytes.load_u32_le(bytes, 8u64) { 0 => Tool.Hand, 2 => Tool.Rect, _ => Tool.Pen }
-    b.cam = Pt { x: std.f32.from_bits(std.bytes.load_u32_le(bytes, 12u64)), y: std.f32.from_bits(std.bytes.load_u32_le(bytes, 16u64)) }
-    b.zoom = std.f32.from_bits(std.bytes.load_u32_le(bytes, 20u64))
-    if !b.cam.x.is_finite() || !b.cam.y.is_finite() || !(b.zoom >= 0.1 && b.zoom <= 20.0) { return .None }
-    let place = Place {
-        left: std.bytes.load_i32_le(bytes, 24u64), top: std.bytes.load_i32_le(bytes, 28u64)
-        right: std.bytes.load_i32_le(bytes, 32u64), bottom: std.bytes.load_i32_le(bytes, 36u64)
-        maximised: std.bytes.load_u32_le(bytes, 40u64) == 1u32
+    b.tool = match next(mut r, bytes) {
+        0 => Tool.Select, 1 => Tool.Hand, 2 => Tool.Eraser
+        n => if n >= 16u32 && n < 30u32 { Tool.Draw { kind: KINDS[(n - 16u32).to_u64()] } } else { Tool.Select }
     }
-    let count = std.bytes.load_u32_le(bytes, 44u64).to_u64()
-    let at = HEADER
-    for _ in 0..count {
-        if at + 12u64 > end { return .None }
-        let s = Shape { ink: std.bytes.load_u32_le(bytes, at), r: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 4u64)) }
-        let n = std.bytes.load_u32_le(bytes, at + 8u64).to_u64()
-        at += 12u64
-        if n == 0u64 || at + n * 8u64 > end || !(s.r > 0.0 && s.r < 10000.0) { return .None }
-        s.pts = Vec.with_capacity<Pt>(n)
-        for _ in 0..n {
-            let p = Pt { x: std.f32.from_bits(std.bytes.load_u32_le(bytes, at)), y: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 4u64)) }
-            if !p.x.is_finite() || !p.y.is_finite() { return .None }
-            s.pts.push(p)
-            at += 8u64
+    if b.tool is .Draw { kind } && extra_index(kind) != 99u64 { b.extra = kind }
+    let look = next(mut r, bytes)
+    b.light = (look & 1u32) != 0u32
+    b.dots = (look & 2u32) != 0u32
+    b.style = next_style(mut r, bytes)
+    b.cam = next_pt(mut r, bytes)
+    b.zoom = next_f32(mut r, bytes)
+    if !(b.zoom >= 0.1 && b.zoom <= 20.0) { return .None }
+    let place = Place {}
+    place.left = next_i32(mut r, bytes)
+    place.top = next_i32(mut r, bytes)
+    place.right = next_i32(mut r, bytes)
+    place.bottom = next_i32(mut r, bytes)
+    place.maximised = next(mut r, bytes) == 1u32
+    let glyphs = next_count(mut r, bytes, 4u64)
+    let shapes = next_count(mut r, bytes, 19u64)
+    for _ in 0..glyphs {
+        let code = next(mut r, bytes)
+        let g = Glyph { wide: next_f32(mut r, bytes) }
+        let points = next_count(mut r, bytes, 2u64)
+        let ends = next_count(mut r, bytes, 1u64)
+        for _ in 0..points { g.pts.push(next_pt(mut r, bytes)) }
+        for _ in 0..ends {
+            let e = next(mut r, bytes)
+            if e.to_u64() > points { return .None }
+            g.ends.push(e)
         }
-        measure(mut s)
+        if r.bad { return .None }
+        b.glyphs.insert(code, g)
+    }
+    for _ in 0..shapes {
+        let s = Shape { id: next(mut r, bytes), group: next(mut r, bytes) }
+        let kind = next(mut r, bytes).to_u64()
+        if kind >= 14u64 { return .None }
+        s.kind = KINDS[kind]
+        s.style = next_style(mut r, bytes)
+        s.seed = next(mut r, bytes)
+        s.a = next_pt(mut r, bytes)
+        s.z = next_pt(mut r, bytes)
+        s.bow = next_f32(mut r, bytes)
+        s.font = next_f32(mut r, bytes)
+        s.from = Bind { id: next(mut r, bytes), u: next_f32(mut r, bytes), v: next_f32(mut r, bytes) }
+        s.to = Bind { id: next(mut r, bytes), u: next_f32(mut r, bytes), v: next_f32(mut r, bytes) }
+        let points = next_count(mut r, bytes, 3u64)
+        let letters = next_count(mut r, bytes, 1u64)
+        if r.bad || !(s.font > 0.0) || (s.kind.inked() && points == 0u64) { return .None }
+        s.pts = Vec.with_capacity<Pt>(points)
+        s.press = Vec.with_capacity<f32>(points)
+        for _ in 0..points {
+            s.pts.push(next_pt(mut r, bytes))
+            s.press.push(limit(next_f32(mut r, bytes), 0.0, 1.0))
+        }
+        for _ in 0..letters { s.text.push(next(mut r, bytes)) }
+        // Numbers count up from 1, far from the limit unless the file is nonsense.
+        if r.bad || s.id > 0x7FFFFFFFu32 || s.group > 0x7FFFFFFFu32 { return .None }
+        build(mut s, b.glyphs)
+        b.next_id = std.num.max(b.next_id, std.num.max(s.id, s.group) + 1u32)
         b.shapes.push(s)
     }
-    if at != end { return .None }
+    if r.bad || r.at != end { return .None }
     .Some(Saved { board: b, place })
 }

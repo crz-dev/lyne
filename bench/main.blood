@@ -1,39 +1,91 @@
+/// Times the renderer on scenes like real boards: hand-drawn boxes made of short, varying lines.
 namespace bench
 
-/// `shapes` hand-sized boxes (4 strokes each), scattered over the frame.
-priv fn boxes(shapes: u64, w: f32, h: f32, size: f32) -> Vec<ink.Seg> {
-    let v: Vec<ink.Seg> = []
+/// `count` boxes of about 60 by 36 pixels, each a stroke of 48 short lines, some filled.
+priv fn boxes(count: u64, w: f32, h: f32) -> ink.Scene {
+    let s = ink.Scene { paper: 0xFF121214u32 }
     let seed = 12345u64
-    for _ in 0..shapes {
+    for n in 0..count {
         seed = (seed * 1103515245u64 + 12345u64) % 2147483648u64
         let x = (seed % 10007u64).to_f32() / 10007.0 * w
         seed = (seed * 1103515245u64 + 12345u64) % 2147483648u64
         let y = (seed % 10007u64).to_f32() / 10007.0 * h
-        let b = size * 0.6
-        v.push(ink.Seg { x0: x, y0: y, x1: x + size, y1: y + 3.0, r: 1.25, ink: 0xFFEBEBF0u32 })
-        v.push(ink.Seg { x0: x + size, y0: y + 3.0, x1: x + size - 2.0, y1: y + b, r: 1.25, ink: 0xFFEBEBF0u32 })
-        v.push(ink.Seg { x0: x + size - 2.0, y0: y + b, x1: x + 1.0, y1: y + b - 2.0, r: 1.25, ink: 0xFF788CFFu32 })
-        v.push(ink.Seg { x0: x + 1.0, y0: y + b - 2.0, x1: x, y1: y, r: 1.25, ink: 0xFF788CFFu32 })
+        let from = s.segs.len()
+        for i in 0..48u64 {
+            let a = i.to_f32() / 48.0 * 6.2831853
+            let b = (i + 1u64).to_f32() / 48.0 * 6.2831853
+            s.segs.push(ink.Seg {
+                x0: x + std.f32.cos(a) * 30.0, y0: y + std.f32.sin(a) * 18.0, r0: 1.3 + std.f32.sin(a) * 0.3
+                x1: x + std.f32.cos(b) * 30.0, y1: y + std.f32.sin(b) * 18.0, r1: 1.3 + std.f32.sin(b) * 0.3
+            })
+        }
+        let m = ink.Mark { from, to: s.segs.len(), ink: 0xFF788CFFu32, x0: x - 33.0, y0: y - 21.0, x1: x + 33.0, y1: y + 21.0 }
+        if n % 4u64 == 0u64 { s.under.push(ink.Mark { fill: true, ink: 0xFF2A2F4Cu32, ..m }) }
+        s.under.push(m)
     }
-    v
+    s
+}
+
+priv fn time(name: str, w: u64, h: u64, at: ink.Block, s: ink.Scene) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let px = Vec.filled<u32>(w * h, 0u32)
+    let times: Vec<u64> = []
+    for _ in 0..60u64 {
+        let t = std.perf.now_ns()
+        ink.paint(mut px, w, at, s)
+        times.push(std.perf.now_ns() - t)
+    }
+    times.sort()
+    std.sys.Stdio.write_out("${name}: median ${times[30] / 1000u64} us, slowest ${times[59] / 1000u64} us\n")?
+}
+
+/// Draws a long stroke over `count` other shapes and times each pen movement, from arriving to
+/// finished pixels.
+priv fn stroke(count: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let w = 3440u64
+    let h = 1440u64
+    let b = board.Board.new(1.0)
+    b.resize(w.to_f32(), h.to_f32())
+    for i in 0..count {
+        b.key(0x52u64, false, false)
+        let x = 60.0 + (i % 55u64).to_f32() * 60.0
+        let y = 100.0 + (i / 55u64 % 50u64).to_f32() * 24.0
+        b.down(board.Pt { x, y }, false)
+        b.moved(board.Pt { x: x + 50.0, y: y + 34.0 })
+        b.up()
+    }
+    b.key(0x1Bu64, false, false)
+    b.key(0x50u64, false, false)
+    let px = Vec.filled<u32>(w * h, 0u32)
+    let _ = b.paint(mut px)
+    b.down(board.Pt { x: 1700.0, y: 700.0 }, false)
+    let times: Vec<u64> = []
+    for i in 0..3000u64 {
+        let a = i.to_f32() * 0.02
+        let p = board.Pt { x: 1700.0 + std.f32.cos(a) * (120.0 + i.to_f32() * 0.1), y: 700.0 + std.f32.sin(a) * (120.0 + i.to_f32() * 0.1) }
+        b.now += 2.0
+        let t = std.perf.now_ns()
+        b.moved(p)
+        let _ = b.paint(mut px)
+        times.push(std.perf.now_ns() - t)
+    }
+    times.sort()
+    std.sys.Stdio.write_out("pen movement over ${count} shapes: median ${times[1500] / 1000u64} us, 99% under ${times[2970] / 1000u64} us, slowest ${times[2999] / 1000u64} us\n")?
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let w = 3440u64
     let h = 1440u64
     provide { std.tasks.PoolTasks } {
+        for n in [0u64, 1000u64] { stroke(n)? }
         for n in [0u64, 100u64, 1000u64, 10000u64] {
-            let scene = ink.Scene { under: boxes(n, w.to_f32(), h.to_f32(), 60.0) }
-            let all = ink.Block { x0: 0, y0: 0, x1: w, y1: h }
-            let px = Vec.filled<u32>(w * h, 0u32)
-            let times: Vec<u64> = []
-            for _ in 0..60u64 {
-                let t = std.perf.now_ns()
-                ink.paint(mut px, w, all, 0xFF111113u32, scene, [])
-                times.push(std.perf.now_ns() - t)
-            }
-            times.sort()
-            std.sys.Stdio.write_out("${n} shapes: median ${times[30] / 1000u64} us, slowest ${times[59] / 1000u64} us, check ${px[720u64 * w + 1700u64]}\n")?
+            time("${n} shapes, whole screen", w, h, ink.Block { x0: 0, y0: 0, x1: w, y1: h }, boxes(n, w.to_f32(), h.to_f32()))?
         }
+        time("1000 shapes, 80x80 around the pen", w, h, ink.Block { x0: 1700, y0: 700, x1: 1780, y1: 780 }, boxes(1000u64, w.to_f32(), h.to_f32()))?
+        let big = ink.Scene { paper: 0xFF121214u32 }
+        let xy: [f32; 10] = [200.0, 100.0, 3200.0, 100.0, 3200.0, 1300.0, 200.0, 1300.0, 200.0, 100.0]
+        for i in 0..4u64 { big.segs.push(ink.Seg { x0: xy[i * 2u64], y0: xy[i * 2u64 + 1u64], r0: 2.0, x1: xy[i * 2u64 + 2u64], y1: xy[i * 2u64 + 3u64], r1: 2.0 }) }
+        big.under.push(ink.Mark { from: 0, to: 4, ink: 0xFF2A2F4Cu32, fill: true, x0: 200.0, y0: 100.0, x1: 3200.0, y1: 1300.0 })
+        big.under.push(ink.Mark { from: 0, to: 4, ink: 0xFF788CFFu32, x0: 197.0, y0: 97.0, x1: 3203.0, y1: 1303.0 })
+        time("one filled box covering the screen", w, h, ink.Block { x0: 0, y0: 0, x1: w, y1: h }, big)?
     }
 }
