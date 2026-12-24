@@ -34,8 +34,8 @@ pub struct Board {
     pressure: f32 = -1.0
     shift: bool = false
     alt: bool = false
-    /// Set when a picture file was asked for. The window clears it once it has seen to that.
-    picture_wanted: bool = false
+    /// Something only the window can do. It clears this once it has seen to it.
+    wanted: Wanted = .Nothing
 
     priv dirty: Vec<Area> = []
     /// Where the bars were last drawn.
@@ -91,6 +91,10 @@ pub struct Board {
     priv flipped: Option<Tool> = .None
     priv glide: Pt = Pt {}
 }
+
+/// What was asked for with a button or key that involves files.
+@derive(Copy, Eq, Show)
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -759,6 +763,60 @@ priv fn choose(mut b: Board, t: Tool) {
     touch_bars(mut b)
 }
 
+/// Finishes any typing, so files hold what is on screen, and leaves the rest to the window.
+priv fn ask(mut b: Board, wanted: Wanted) {
+    stop_typing(mut b)
+    close_more(mut b)
+    b.wanted = wanted
+}
+
+pub fn Board.is_empty(b: Board) -> bool { b.shapes.len() == 0u64 }
+
+/// Puts another board in this one's place. The window, theme, tool and copied shapes stay.
+pub fn Board.turn_to(mut b: Board, move next: Board) {
+    let edits = b.edits + 1u64
+    // Characters the new board uses and this one had not needed yet.
+    for i in 0..next.shapes.len() {
+        for j in 0..next.shapes[i].text.len() {
+            let c = next.shapes[i].text[j]
+            if b.glyphs.contains(c) { continue }
+            if next.glyphs.get_view(c) is .Some(g) { b.glyphs.insert(c, g.to_owned()) }
+        }
+    }
+    let fresh = move next
+    fresh.glyphs = std.mem.replace(mut b.glyphs, Map.new<u32, Glyph>())
+    fresh.copied = std.mem.replace(mut b.copied, [])
+    fresh.tool = b.tool
+    fresh.extra = b.extra
+    fresh.style = b.style
+    fresh.light = b.light
+    fresh.dots = b.dots
+    fresh.edits = edits
+    bring_copied(mut fresh, b.w, b.h)
+    let w = b.w
+    let h = b.h
+    b = fresh
+    b.resize(w, h)
+}
+
+/// Moves the copied shapes to the middle of the view, and frees their arrows from shapes that
+/// stayed behind: here, those numbers belong to others.
+priv fn bring_copied(mut b: Board, w: f32, h: f32) {
+    let all = Area {}
+    let ids = Set.new<u32>()
+    for i in 0..b.copied.len() {
+        all = joined(all, b.copied[i].bounds)
+        let _ = ids.insert(b.copied[i].id)
+    }
+    let from = middle(all)
+    let to = b.to_board(Pt { x: w * 0.5, y: h * 0.5 })
+    for i in 0..b.copied.len() {
+        if !ids.contains(b.copied[i].from.id) { b.copied[i].from = Bind {} }
+        if !ids.contains(b.copied[i].to.id) { b.copied[i].to = Bind {} }
+        slide(mut b.copied[i], to.x - from.x - 18.0, to.y - from.y - 18.0)
+    }
+}
+
 /// `code` is a Windows virtual key; letters and digits match their upper-case ASCII.
 pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
     hide_tip(mut b)
@@ -767,10 +825,20 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         return
     }
     if b.drag != .None { return }
+    if ctrl {
+        let wanted = match code {
+            0x4E => Wanted.New, 0x4F => Wanted.Open, 0x45 => Wanted.Picture
+            0x53 => if shift { Wanted.SaveAs } else { Wanted.Save }
+            _ => Wanted.Nothing
+        }
+        if wanted != .Nothing {
+            ask(mut b, wanted)
+            return
+        }
+    }
     if b.editing != 0u32 && typing_key(mut b, code, ctrl, shift) { return }
     let middle = Pt { x: (b.w * 0.5).floor(), y: (b.h * 0.5).floor() }
     let aimed = if b.glide_zoom > 0.0 { b.glide_zoom } else { b.zoom }
-    if ctrl && code == 0x53u64 { b.picture_wanted = true; return }
     if ctrl {
         match code {
             0x5A => if shift { b.redo() } else { b.undo() }

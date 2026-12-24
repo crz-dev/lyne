@@ -37,6 +37,9 @@ priv const ZOOM_IN: u64 = 35
 priv const GRID: u64 = 36
 priv const THEME: u64 = 37
 priv const EXPORT: u64 = 38
+priv const NEW: u64 = 71
+priv const OPEN: u64 = 72
+priv const SAVE: u64 = 73
 priv const INKS: u64 = 41
 priv const FILLS: u64 = 51
 priv const SIZES: u64 = 54
@@ -71,7 +74,7 @@ priv fn button_name(b: Board, id: u64) -> str {
         21 => "Triangle", 22 => "Hexagon", 23 => "Star", 24 => "Cloud", 25 => "Cylinder", 26 => "Speech bubble"
         31 => "Undo   Ctrl Z", 32 => "Redo   Ctrl Y", 33 => "Zoom out   Ctrl -", 34 => "Back to 100%   Ctrl 0", 35 => "Zoom in   Ctrl +"
         36 => "Dots   G", 37 => if b.light { "Dark" } else { "Light" }
-        38 => "Save as a picture   Ctrl S"
+        38 => "Save as a picture   Ctrl E", 71 => "New board   Ctrl N", 72 => "Open a board   Ctrl O", 73 => "Name and save   Ctrl S"
         51 => "No fill", 52 => "Shaded", 53 => "Solid"
         54 => "Small", 55 => "Medium", 56 => "Large"
         57 => "Hand-drawn", 58 => "Clean", 59 => "Dashed"
@@ -152,7 +155,9 @@ priv fn bars(b: Board) -> Vec<Bar> {
     look.x = b.w - edge - bar_width(look) * k
     // Step below the tools when there is no room beside them.
     if look.x < top_x + (top_width + 10.0) * k { look.y = edge + 60.0 * k }
+    let files = Bar { x: edge, y: look.y, tall: 38.0, wide: 36.0, ids: [NEW, OPEN, SAVE].to_vec() }
     out.push(look)
+    out.push(files)
     let bottom = b.h - edge - 44.0 * k
     let view = Bar { x: edge, y: bottom, tall: 32.0, wide: 32.0, ids: [ZOOM_OUT, LEVEL, ZOOM_IN, GAP, UNDO, REDO].to_vec() }
     let view_end = view.x + bar_width(view) * k
@@ -249,7 +254,10 @@ priv fn press(mut b: Board, id: u64) {
             b.edits += 1u64
             b.touch_all()
         }
-        38 => b.picture_wanted = true
+        38 => ask(mut b, .Picture)
+        71 => ask(mut b, .New)
+        72 => ask(mut b, .Open)
+        73 => ask(mut b, .Save)
         61 => duplicate(mut b)
         62 => b.erase_picked()
         _ => {}
@@ -692,6 +700,17 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
             icon(o, k, [10.0, 3.0, 10.0, 12.5], 0.8, c, mut scene)
             icon(o, k, [6.2, 8.8, 10.0, 12.6, 13.8, 8.8], 0.8, c, mut scene)
             icon(o, k, [3.0, 12.5, 3.0, 15.8, 4.2, 17.0, 15.8, 17.0, 17.0, 15.8, 17.0, 12.5], 0.8, c, mut scene)
+        }
+        71 => {
+            icon(o, k, [11.5, 2.8, 5.2, 2.8, 4.2, 3.8, 4.2, 16.2, 5.2, 17.2, 14.8, 17.2, 15.8, 16.2, 15.8, 7.1, 11.5, 2.8], 0.8, c, mut scene)
+            icon(o, k, [7.4, 11.2, 12.6, 11.2], 0.8, c, mut scene)
+            icon(o, k, [10.0, 8.6, 10.0, 13.8], 0.8, c, mut scene)
+        }
+        72 => icon(o, k, [2.8, 15.4, 2.8, 4.8, 3.8, 3.8, 7.6, 3.8, 9.4, 5.9, 16.2, 5.9, 17.2, 6.9, 17.2, 15.4, 16.2, 16.4, 3.8, 16.4, 2.8, 15.4], 0.8, c, mut scene)
+        73 => {
+            icon(o, k, [3.2, 4.2, 4.2, 3.2, 13.4, 3.2, 16.8, 6.6, 16.8, 15.8, 15.8, 16.8, 4.2, 16.8, 3.2, 15.8, 3.2, 4.2], 0.8, c, mut scene)
+            icon(o, k, [6.6, 3.4, 6.6, 7.2, 12.2, 7.2, 12.2, 3.4], 0.8, c, mut scene)
+            icon(o, k, [6.0, 16.6, 6.0, 11.4, 14.0, 11.4, 14.0, 16.6], 0.8, c, mut scene)
         }
         51 => shape_icon(o, k, Kind.Rect, Pt { x: 3.0, y: 3.0 }, Pt { x: 17.0, y: 17.0 }, c, mut scene)
         52 => {

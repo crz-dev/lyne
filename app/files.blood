@@ -1,0 +1,321 @@
+/// Boards and pictures as files.
+///
+/// Every board saves itself. One without a name lives in lyne's own folder as `board.lyne`,
+/// `board-2.lyne` and so on; naming it moves it to a file of the user's choosing. `current.txt`
+/// says which board to open at the next launch, `board.lyne` if there is no such file.
+namespace lyne
+
+/// Where the board on screen is kept.
+priv struct Home {
+    /// lyne's own folder. Empty if there is none.
+    dir: str
+    path: str
+    /// Whether the board may be saved at `path`. If not, a file is there that couldn't be read.
+    safe: bool = true
+    /// Something to tell the user once the window is up.
+    trouble: str = ""
+}
+
+/// A NUL-terminated UTF-16 copy that Windows can keep for the life of the program.
+priv fn wide(s: str) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let at = lyne.win.Sys.alloc(0x40u32, (s.len() + 1u64) * 2u64)
+    let p = std.ffi.MutPtr.from_raw<u16>(at)
+    let n = 0u64
+    for c in s.chars() {
+        if c < 0x10000u32 {
+            p.write_at(n, c.to_u16())
+            n += 1u64
+            continue
+        }
+        p.write_at(n, (0xD800u32 + ((c - 0x10000u32) >> 10u32)).to_u16())
+        p.write_at(n + 1u64, (0xDC00u32 + ((c - 0x10000u32) & 0x3FFu32)).to_u16())
+        n += 2u64
+    }
+    at
+}
+
+priv fn tell(hwnd: u64, text: str) needs { lyne.win.Sys, std.Unsafe } { let _ = lyne.win.Sys.say(hwnd, wide(text), wide("lyne"), 0x30u32) }
+
+// ---- Names ----
+
+/// Where the last part of a path starts.
+priv fn name_at(path: str) -> u64 {
+    let i = path.len()
+    while i > 0u64 {
+        if path.byte(i - 1u64) == 0x5Cu8 || path.byte(i - 1u64) == 0x2Fu8 { return i }
+        i -= 1u64
+    }
+    0u64
+}
+
+/// Whether `part` is at `at` in `path`. Windows ignores case; only plain letters are matched that
+/// way, which is enough for the paths its own dialogs return.
+priv fn has(path: str, at: u64, part: str) -> bool {
+    if at + part.len() > path.len() { return false }
+    for i in 0..part.len() {
+        if small(path.byte(at + i)) != small(part.byte(i)) { return false }
+    }
+    true
+}
+priv fn small(c: u8) -> u8 { if c >= 0x41u8 && c <= 0x5Au8 { c + 32u8 } else { c } }
+priv fn same_path(a: str, b: str) -> bool { a.len() == b.len() && has(a, 0u64, b) }
+
+/// The last part of a path, without `.lyne`.
+priv fn name_of(path: str) -> str {
+    let end = path.len()
+    let from = name_at(path)
+    if end > from + 5u64 && has(path, end - 5u64, ".lyne") { end -= 5u64 }
+    path[from..end].clone()
+}
+
+/// Whether `path` is one of the names lyne gives by itself: `board.lyne`, `board-2.lyne`, ...
+priv fn is_untitled(home: Home, path: str) -> bool {
+    let start = "${home.dir}\\board"
+    if home.dir.is_empty() || path.len() < start.len() + 5u64 { return false }
+    let end = path.len() - 5u64
+    if !has(path, 0u64, start) || !has(path, end, ".lyne") { return false }
+    if end == start.len() { return true }
+    if end < start.len() + 2u64 || path.byte(start.len()) != 0x2Du8 { return false }
+    for i in start.len() + 1u64..end { if path.byte(i) < 0x30u8 || path.byte(i) > 0x39u8 { return false } }
+    true
+}
+
+priv fn untitled(dir: str, n: u64) -> str { if n <= 1u64 { "${dir}\\board.lyne" } else { "${dir}\\board-${n}.lyne" } }
+
+/// A file name for a new board, not used so far.
+priv fn free_name(dir: str) -> Option<str> needs { std.sys.Fs } {
+    if dir.is_empty() { return .None }
+    for n in 1..1000u64 {
+        let path = untitled(dir, n)
+        if !(std.sys.Fs.exists(path) ?? true) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn name_window(hwnd: u64, home: Home, failing: bool) needs { lyne.win.Sys, std.Unsafe } {
+    let title = if is_untitled(home, home.path) || home.path.is_empty() { "lyne" } else { "${name_of(home.path)} - lyne" }
+    if !home.safe { title = "${title} (autosave is off: the saved board can't be opened)" } else if failing { title = "${title} (couldn't save, trying again)" }
+    let _ = lyne.win.Sys.title(hwnd, wide(title))
+}
+
+// ---- Saving and opening ----
+
+/// lyne's folder. `LYNE_DATA` overrides it, which the test scripts use to stay away from real
+/// drawings.
+priv fn folder() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("LYNE_DATA") is .Some(dir) { return .Some(dir) }
+    let .Some(base) = std.sys.Env.var("LOCALAPPDATA") else { return .None }
+    .Some("${base}\\lyne")
+}
+
+/// Writes the board, replacing the old file only once the new one is complete.
+priv fn save(home: Home, b: board.Board, place: board.Place) -> bool needs { std.sys.Fs } {
+    let bytes = board.encode(b, place)
+    try {
+        if is_untitled(home, home.path) { std.sys.Fs.make_dir_all(home.dir)? }
+        std.sys.Fs.write_atomic(home.path, bytes.view_of())?
+        true
+    } catch { _ => false }
+}
+
+/// Has the next launch open `path`.
+priv fn remember(dir: str, path: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("${dir}\\current.txt", std.bytes.of_str(path))?
+        true
+    } catch { _ => false }
+}
+
+/// The board to start with, and where it is kept.
+priv fn first_board(k: f32) -> (board.Saved, Home) needs { std.sys.Fs, std.sys.Env } {
+    let dir = folder() ?? ""
+    let blank = board.Saved { board: board.Board.new(k), place: board.Place {} }
+    if dir.is_empty() { return (blank, Home { dir, path: "", safe: false }) }
+    let path = (try std.sys.Fs.read_text("${dir}\\current.txt")).ok() ?? ""
+    let home = Home { dir: dir.clone(), path: if path.is_empty() { untitled(dir, 1u64) } else { path } }
+    if is_untitled(home, home.path) {
+        let (saved, safe) = open_untitled(home.path, k)
+        home.safe = safe
+        return (saved, home)
+    }
+    if (try std.sys.Fs.read(home.path)).ok() is .Some(bytes) {
+        if board.decode(bytes, k) is .Some(saved) { return (saved, home) }
+    }
+    home.trouble = "This board couldn't be opened:\n\n${home.path}\n\nlyne has left it as it is and started a new one."
+    if free_name(dir) is .Some(free) {
+        home.path = free
+        let _ = remember(dir, home.path)
+    } else {
+        home.safe = false
+    }
+    (blank, home)
+}
+
+/// Opens a board from lyne's own folder. One that is damaged is moved aside, never overwritten.
+/// The flag is false if a file is there but could be neither read nor moved.
+priv fn open_untitled(path: str, k: f32) -> (board.Saved, bool) needs { std.sys.Fs } {
+    let blank = board.Saved { board: board.Board.new(k), place: board.Place {} }
+    if !(std.sys.Fs.exists(path) ?? true) { return (blank, true) }
+    // Failing to read is not damage: another program may be holding the file. Leave it alone.
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return (blank, false) }
+    if board.decode(bytes, k) is .Some(saved) { return (saved, true) }
+    for i in 1..100u64 {
+        let aside = "${path[0u64..path.len() - 5u64]}-unreadable-${i}.lyne"
+        if std.sys.Fs.exists(aside) ?? true { continue }
+        let moved = try { std.sys.Fs.rename(path, aside)?; true } catch { _ => false }
+        return (blank, moved)
+    }
+    (blank, false)
+}
+
+/// Keeps a board whose own file is out of reach, and opens this copy at the next launch.
+priv fn rescue(home: Home, b: board.Board, place: board.Place) needs { std.sys.Fs } {
+    let .Some(path) = free_name(home.dir) else { return }
+    if save(Home { dir: home.dir.clone(), path: path.clone() }, b, place) { let _ = remember(home.dir, path) }
+}
+
+/// Does what was asked for. Returns whether the board on screen has just been saved or replaced.
+priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Wanted, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    let auto = is_untitled(home, home.path)
+    if wanted == .Save && home.safe && !auto {
+        if save(home, b, place) { return true }
+        tell(hwnd, "The board couldn't be saved. lyne will keep trying.")
+        return false
+    }
+    if wanted == .Save || wanted == .SaveAs {
+        let first = if auto || home.path.is_empty() { "board.lyne" } else { home.path.clone() }
+        let .Some(path) = ask_where(hwnd, true, "Save this board as", "lyne board|*.lyne|", "lyne", first, "") else { return false }
+        let next = Home { dir: home.dir.clone(), path }
+        // Naming it after the very file that couldn't be read replaces that file, which Windows has
+        // already asked about.
+        if !save(next, b, place) {
+            tell(hwnd, "The board couldn't be saved there. Try another folder.")
+            return false
+        }
+        // The board has moved: what is left in lyne's folder would only be an old copy of it.
+        if remember(home.dir, next.path) && auto && home.safe && !same_path(home.path, next.path) { let _ = lyne.win.Sys.remove(wide(home.path)) }
+        home = next
+        return true
+    }
+    if wanted == .New && auto && home.safe && b.is_empty() { return false }
+    let picked = ""
+    if wanted == .Open {
+        let start = if home.path.is_empty() { "" } else { home.path[0u64..name_at(home.path)].clone() }
+        let .Some(path) = ask_where(hwnd, false, "Open a board", "lyne board|*.lyne|", "lyne", "", start) else { return false }
+        if home.safe && same_path(path, home.path) { return false }
+        picked = path
+    }
+    // Nothing leaves the screen before it is safely in its file.
+    if if home.safe { !save(home, b, place) } else { !b.is_empty() } {
+        tell(hwnd, "This board isn't saved yet, so lyne has kept it open. Press Ctrl+S to save it somewhere first.")
+        return false
+    }
+    let next = board.Board.new(b.k)
+    if wanted == .Open {
+        let .Some(bytes) = (try std.sys.Fs.read(picked)).ok() else {
+            tell(hwnd, "That file couldn't be read. Another program may be using it.")
+            return false
+        }
+        let .Some(saved) = board.decode(bytes, b.k) else {
+            tell(hwnd, "That file isn't a lyne board, or it is damaged. It hasn't been changed.")
+            return false
+        }
+        next = saved.board
+    } else {
+        let .Some(free) = free_name(home.dir) else {
+            tell(hwnd, "There is no room for another board without a name.")
+            return false
+        }
+        picked = free
+    }
+    // An untitled board nothing was drawn on is not worth keeping.
+    let spare = if auto && home.safe && b.is_empty() { home.path.clone() } else { "" }
+    home = Home { dir: home.dir.clone(), path: picked }
+    b.turn_to(move next)
+    // A new board gets its file at once, so its name is taken.
+    if wanted == .New { let _ = save(home, b, place) }
+    if remember(home.dir, home.path) && !spare.is_empty() { let _ = lyne.win.Sys.remove(wide(spare)) }
+    true
+}
+
+/// Saves what is picked, or the whole board, as a PNG file of the user's choosing.
+priv fn save_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs } {
+    let .Some(shot) = b.picture() else {
+        tell(hwnd, "There is nothing on the board to save yet.")
+        return
+    }
+    let .Some(path) = ask_where(hwnd, true, "Save as a picture", "PNG picture|*.png|", "png", "lyne.png", "") else { return }
+    let bytes = ink.png(shot.pixels, shot.w)
+    if (try std.sys.Fs.write_atomic(path, bytes)).is_err() { tell(hwnd, "The picture couldn't be saved there. Try another folder.") }
+}
+
+// ---- The Windows file dialog ----
+
+/// Asks for a file. `kinds` holds pairs of a name and a pattern, each followed by `|`; `first` is
+/// the suggested name and `start` the folder to begin in. `.None` if it was called off. The
+/// dialog's library is loaded here, not with the program, because it would slow every launch down.
+priv fn ask_where(hwnd: u64, saving: bool, title: str, kinds: str, ending: str, first: str, start: str) -> Option<str> needs { lyne.win.Sys, std.Unsafe } {
+    let library = lyne.win.Sys.load(wide("comdlg32.dll"))
+    if library == 0u64 { return .None }
+    let name: Vec<u8> = std.bytes.of_str(if saving { "GetSaveFileNameW" } else { "GetOpenFileNameW" })
+    name.push(0u8)
+    let ask = lyne.win.Sys.address(library, name)
+    if ask == 0u64 { return .None }
+    // Room for a long path, starting with the suggestion.
+    let most = 4096u64
+    let file = lyne.win.Sys.alloc(0x40u32, most * 2u64)
+    let path = std.ffi.MutPtr.from_raw<u16>(file)
+    if first.len() < most {
+        let from = std.ffi.MutPtr.from_raw<u16>(wide(first))
+        for i in 0..=first.len() {
+            let c = from.read_at(i)
+            path.write_at(i, c)
+            if c == 0u16 { break }
+        }
+    }
+    let filter = wide(kinds)
+    let cells = std.ffi.MutPtr.from_raw<u16>(filter)
+    for i in 0..kinds.len() { if kinds.byte(i) == 0x7Cu8 { cells.write_at(i, 0u16) } }
+    // OPENFILENAMEW, as 64-bit words.
+    let form = lyne.win.Sys.alloc(0x40u32, 152u64)
+    let words = std.ffi.MutPtr.from_raw<u64>(form)
+    words.write_at(0u64, 152u64)
+    words.write_at(1u64, hwnd)
+    words.write_at(3u64, filter)
+    words.write_at(5u64, 1u64 << 32u64)
+    words.write_at(6u64, file)
+    words.write_at(7u64, most)
+    if !start.is_empty() { words.write_at(10u64, wide(start)) }
+    words.write_at(11u64, wide(title))
+    // Only folders that exist. Ask before replacing a file, or only take files that exist.
+    words.write_at(12u64, if saving { 0x8080Eu64 } else { 0x8180Cu64 })
+    words.write_at(13u64, wide(ending))
+    if lyne.win.Sys.call(ask, form, 0u32, 0u64, 0i64).to_u64() & 0xFFFFFFFFu64 == 0u64 { return .None }
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < most {
+        let c = path.read_at(i).to_u32()
+        i += 1u64
+        if c == 0u32 { break }
+        if c >= 0xD800u32 && c < 0xDC00u32 && i < most {
+            c = 0x10000u32 + ((c - 0xD800u32) << 10u32) + ((path.read_at(i).to_u32() - 0xDC00u32) & 0x3FFu32)
+            i += 1u64
+        }
+        push_utf8(mut out, c)
+    }
+    (try std.text.from_utf8(out)).ok()
+}
+
+priv fn push_utf8(mut out: Vec<u8>, c: u32) {
+    if c < 0x80u32 { out.push(c.to_u8()); return }
+    if c < 0x800u32 { out.push((0xC0u32 | (c >> 6u32)).to_u8()) } else {
+        if c < 0x10000u32 { out.push((0xE0u32 | (c >> 12u32)).to_u8()) } else {
+            out.push((0xF0u32 | (c >> 18u32)).to_u8())
+            out.push((0x80u32 | ((c >> 12u32) & 0x3Fu32)).to_u8())
+        }
+        out.push((0x80u32 | ((c >> 6u32) & 0x3Fu32)).to_u8())
+    }
+    out.push((0x80u32 | (c & 0x3Fu32)).to_u8())
+}

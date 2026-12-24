@@ -683,12 +683,63 @@ test "typing in turned text keeps its start in place" {
     assert b.caret == s.text.len()
 }
 
-test "Ctrl S and its button ask for a picture" {
+test "Ctrl E and its button ask for a picture" {
     let b = fresh()
-    b.key(0x53u64, true, false)
-    assert b.picture_wanted
-    b.picture_wanted = false
+    b.key(0x45u64, true, false)
+    assert b.wanted == .Picture
+    b.wanted = .Nothing
     let r = button(b, EXPORT)
     click(mut b, middle(r))
-    assert b.picture_wanted
+    assert b.wanted == .Picture
+}
+
+test "file keys and buttons, also while typing, which they finish" {
+    let b = fresh()
+    b.key(0x54u64, false, false)
+    click(mut b, at(500.0, 300.0))
+    write(mut b, "hi")
+    b.key(0x53u64, true, false)
+    assert b.wanted == .Save && !b.typing() && b.shapes[0].text.len() == 2u64
+    b.key(0x53u64, true, true)
+    assert b.wanted == .SaveAs
+    click(mut b, middle(button(b, NEW)))
+    assert b.wanted == .New
+    click(mut b, middle(button(b, OPEN)))
+    assert b.wanted == .Open
+    assert !b.is_empty() && Board.new(1.0).is_empty()
+}
+
+test "another board takes over the window, look, letters and copied shapes" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px: Vec<u32> = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(300.0, 200.0), at(400.0, 280.0))
+        draw(mut b, .Arrow, at(395.0, 240.0), at(610.0, 240.0))
+        b.light = true
+        // Copy the arrow without the box it sticks to.
+        assert b.shapes[1].from.id == b.shapes[0].id
+        b.shapes[0].on = false
+        b.shapes[1].on = true
+        assert b.copy_picked()
+        let other = Board.new(1.0)
+        other.cam = at(9000.0, 9000.0)
+        other.glyphs.insert(0x3B1u32, Glyph { wide: 0.5 })
+        other.shapes.push(Shape { id: 1, kind: .Text, font: 20.0, a: at(9100.0, 9100.0), z: at(9100.0, 9100.0), text: [0x3B1u32].to_vec() })
+        build(mut other.shapes[0], other.glyphs)
+        other.next_id = 2u32
+        let edits = b.edits
+        b.turn_to(move other)
+        assert b.shapes.len() == 1u64 && b.light && b.w == 1000.0 && b.edits > edits
+        assert b.glyphs.contains(0x3B1u32) && b.glyphs.contains(INTERFACE + 65u32)
+        assert stale(mut b, mut px) == 0u64
+        // Nothing of the old board can be undone into the new one.
+        b.undo()
+        assert b.shapes.len() == 1u64
+        // Pasted in view, and not stuck to a stranger with the same number.
+        b.paste()
+        assert b.shapes.len() == 2u64 && b.shapes[1].from.id == 0u32
+        let m = to_screen(b, middle(b.shapes[1].bounds))
+        assert apart(m, at(500.0, 320.0)) < 3.0
+        assert stale(mut b, mut px) == 0u64
+    }
 }

@@ -51,6 +51,7 @@ pub struct Metrics { w: u32 = 0, h: u32 = 0, x: i32 = 0, y: i32 = 0, step_x: i16
 pub struct Matrix { a: u16 = 0, xx: i16 = 1, b: u16 = 0, xy: i16 = 0, c: u16 = 0, yx: i16 = 0, d: u16 = 0, yy: i16 = 1 }
 
 pub extern service Sys {
+    fn remove(path: u64) -> i32 = "DeleteFileW";
     fn load(name: u64) -> u64 = "LoadLibraryW";
     fn address(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
     /// Calls the function at `address`. Meant for window procedures, it suits any function that
