@@ -51,6 +51,10 @@ pub struct Metrics { w: u32 = 0, h: u32 = 0, x: i32 = 0, y: i32 = 0, step_x: i16
 pub struct Matrix { a: u16 = 0, xx: i16 = 1, b: u16 = 0, xy: i16 = 0, c: u16 = 0, yx: i16 = 0, d: u16 = 0, yy: i16 = 1 }
 
 pub extern service Sys {
+    fn command_line() -> u64 = "GetCommandLineW";
+    fn full_path(path: u64, room: u32, out: u64, name: u64) -> u32 = "GetFullPathNameW";
+    fn send(hwnd: u64, kind: u32, w: u64, l: u64) -> i64 = "SendMessageW";
+    fn icon(instance: u64, id: u64) -> u64 = "LoadIconW";
     fn remove(path: u64) -> i32 = "DeleteFileW";
     fn load(name: u64) -> u64 = "LoadLibraryW";
     fn address(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";

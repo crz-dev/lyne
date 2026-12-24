@@ -770,6 +770,9 @@ priv fn ask(mut b: Board, wanted: Wanted) {
     b.wanted = wanted
 }
 
+/// Ends any typing, keeping the text.
+pub fn Board.settle(mut b: Board) { ask(mut b, .Nothing) }
+
 pub fn Board.is_empty(b: Board) -> bool { b.shapes.len() == 0u64 }
 
 /// Puts another board in this one's place. The window, theme, tool and copied shapes stay.

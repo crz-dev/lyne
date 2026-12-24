@@ -7,6 +7,10 @@ priv const WIDTH: i32 = 8
 priv const HEIGHT: i32 = 16
 /// The colour of blank paper, as 0x00BBGGRR.
 priv const PAPER: i32 = 24
+/// The path of a file another launch wants opened here, or 0.
+priv const HANDED: i32 = 32
+/// Marks a message from another lyne that carries such a path.
+priv const HAND_OVER: u64 = 0x656E796C
 
 /// Copies the finished picture to the window.
 priv fn show_picture(hwnd: u64, dc: u64) needs { lyne.win.Sys } {
@@ -26,6 +30,21 @@ pub fn window_proc(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 {
         }
         // Moves and resizes arrive only here. Wake `main` so it redraws and remembers the place.
         if kind == 0x0003u32 || kind == 0x0005u32 { let _ = lyne.win.Sys.post(hwnd, 0u32, 0u64, 0i64) }
+        // Another launch hands over a file. Only note it: `main` may be busy with a dialog.
+        if kind == 0x004Au32 {
+            let parcel = std.ffi.MutPtr.from_raw<u64>(l.to_u64())
+            let bytes = parcel.read_at(1u64) & 0xFFFFFFFFu64
+            if parcel.read_at(0u64) != HAND_OVER || bytes < 4u64 || bytes > 65536u64 { return 0i64 }
+            let from = std.ffi.MutPtr.from_raw<u16>(parcel.read_at(2u64))
+            // Zeroed, with room for one more, so it always ends in NUL.
+            let kept = lyne.win.Sys.alloc(0x40u32, bytes + 2u64)
+            let to = std.ffi.MutPtr.from_raw<u16>(kept)
+            for i in 0..bytes / 2u64 { to.write_at(i, from.read_at(i)) }
+            let old = lyne.win.Sys.set_slot(hwnd, HANDED, kept)
+            if old != 0u64 { let _ = lyne.win.Sys.free(old) }
+            let _ = lyne.win.Sys.post(hwnd, 0u32, 0u64, 0i64)
+            return 1i64
+        }
         // The picture covers the window, so erasing first would only flicker.
         if kind == 0x0014u32 { return 1i64 }
         // Keep room for the toolbar: the smallest size is the fourth point of MINMAXINFO.
@@ -439,15 +458,25 @@ priv fn place_of(hwnd: u64, was: board.Place) -> board.Place needs { lyne.win.Sy
     board.Place { left: p.normal.left, top: p.normal.top, right: p.normal.right, bottom: p.normal.bottom, maximised }
 }
 
-/// Two windows would overwrite each other's board, so a second launch brings the first forward.
-/// Returns whether this process should carry on.
-priv fn only_one(class: u64) -> bool needs { lyne.win.Sys, std.Unsafe } {
+/// Two windows would overwrite each other's board, so a second launch brings the first forward,
+/// and has it open `path` unless that is empty. Returns whether this process should carry on.
+priv fn only_one(class: u64, path: str) -> bool needs { lyne.win.Sys, std.Unsafe } {
     let lock = lyne.win.Sys.mutex(0u64, 1i32, wide("Local\\lyne-board"))
     if lyne.win.Sys.error() != 183u32 { return true }
     let other = lyne.win.Sys.find(class, 0u64)
     if other != 0u64 {
         if lyne.win.Sys.minimised(other) != 0i32 { let _ = lyne.win.Sys.show(other, 9i32) }
         let _ = lyne.win.Sys.to_front(other)
+        if !path.is_empty() {
+            let text = wide(path)
+            // COPYDATASTRUCT.
+            let parcel = lyne.win.Sys.alloc(0x40u32, 24u64)
+            let words = std.ffi.MutPtr.from_raw<u64>(parcel)
+            words.write_at(0u64, HAND_OVER)
+            words.write_at(1u64, (wide_length(text) + 1u64) * 2u64)
+            words.write_at(2u64, text)
+            let _ = lyne.win.Sys.send(other, 0x004Au32, 0u64, parcel)
+        }
         return false
     }
     // The other one is closing: let it finish saving first.
@@ -460,13 +489,14 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let k = lyne.win.Sys.system_dpi().to_f32() / 96.0
     let instance = lyne.win.Sys.module(0u64)
     let name = wide("lyne")
-    if std.sys.Env.var("LYNE_DATA").is_none() && !only_one(name) { return 0u8 }
+    let given = asked_for()
+    if std.sys.Env.var("LYNE_DATA").is_none() && !only_one(name, given) { return 0u8 }
     // In the order of `Board.pointer`.
     let cursors: [u64; 9] = [32512, 32515, 32649, 32646, 32642, 32643, 32644, 32645, 32513]
     for i in 0..9u64 { cursors[i] = lyne.win.Sys.cursor(0u64, cursors[i]) }
     let atom = lyne.win.Sys.register(lyne.win.Class {
-        style: 8u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 32i32, instance
-        icon: 0u64, cursor: cursors[0], brush: 0u64, menu: 0u64, name
+        style: 8u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 40i32, instance
+        icon: lyne.win.Sys.icon(instance, 1u64), cursor: cursors[0], brush: 0u64, menu: 0u64, name
     })
     if atom == 0u16 { return 2u8 }
     let anywhere = -2147483648i32
@@ -475,7 +505,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     // Skip the fade-in animation.
     let _ = lyne.win.Sys.attribute(hwnd, 3u32, 1u32, 4u32)
     let _ = lyne.win.Sys.set_slot(hwnd, PICTURE, lyne.win.Sys.memory_dc(0u64))
-    let (saved, home) = first_board(k)
+    let (saved, home) = first_board(k, given)
     let b = saved.board
     let place = saved.place
     if place.right > place.left && place.bottom > place.top {
@@ -504,6 +534,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     // Something went wrong with the last save.
     let failing = false
     name_window(hwnd, home, false)
+    if !given.is_empty() && home.trouble.is_empty() { let _ = remember(home.dir, home.path) }
     if !home.trouble.is_empty() { tell(hwnd, home.trouble) }
     let m = lyne.win.Msg {}
     let running = true
@@ -548,11 +579,19 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             }
             more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
         }
+        let handed = if running && !b.busy() { lyne.win.Sys.set_slot(hwnd, HANDED, 0u64) } else { 0u64 }
+        let path = ""
+        if handed != 0u64 {
+            path = read_wide(handed)
+            let _ = lyne.win.Sys.free(handed)
+            b.settle()
+            b.wanted = .Open
+        }
         if running && b.wanted != .Nothing {
             let wanted = b.wanted
             b.wanted = .Nothing
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Picture { save_picture(hwnd, mut b) } else if see_to(hwnd, mut b, mut home, wanted, place) {
+            if wanted == .Picture { save_picture(hwnd, mut b) } else if see_to(hwnd, mut b, mut home, wanted, path, place) {
                 // The board on screen and its file agree now.
                 kept = b.edits
                 kept_place = place

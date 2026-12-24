@@ -13,7 +13,7 @@ $data = "$root\data"; $mine = "$root\mine"; $env:LYNE_DATA = $data
 [void](New-Item -ItemType Directory $mine)
 $script:failed = 0
 function Check($name, $ok) { '{0}  {1}' -f ($(if ($ok) { 'ok  ' } else { $script:failed++; 'FAIL' })), $name }
-function Open-App { $script:p = Start-Process $exe -PassThru; $script:h = [IntPtr]::Zero; $w = [Diagnostics.Stopwatch]::StartNew()
+function Open-App($File) { $script:p = if ($File) { Start-Process $exe "`"$File`"" -PassThru -WorkingDirectory $root } else { Start-Process $exe -PassThru }; $script:h = [IntPtr]::Zero; $w = [Diagnostics.Stopwatch]::StartNew()
   while ($script:h -eq [IntPtr]::Zero -and $w.ElapsedMilliseconds -lt 15000) { $script:h = [LyneProbe]::Find($script:p.Id) }; if ($script:h -eq [IntPtr]::Zero) { throw 'no window' }; Start-Sleep -Milliseconds 400 }
 function Send($m, $w, $x, $y) { [void][LyneProbe]::PostMessage($h, $m, [IntPtr]$w, [IntPtr](([int]$y -shl 16) -bor [int]$x)) }
 function Draw($x, $y) { Send 0x100 0x50 0 0; Send 0x201 1 $x $y; foreach ($i in 1..12) { Send 0x200 1 ($x + $i * 12) ($y + ($i % 4) * 9) }; Send 0x202 0 ($x + 144) $y; Send 0x2A3 0 0 0; Start-Sleep -Milliseconds 60 }
@@ -61,6 +61,27 @@ try {
   Rename-Item "$root\away" 'mine'; Open-App; Press 1; Answer $plan; Rename-Item $mine 'away'; Draw 500 420; $four = Get-Print; Start-Sleep -Milliseconds 800; $title = Title; Close-App; Open-App
   Check "a board whose folder vanishes is kept in lyne's own ($title)" ($title -match "couldn't save" -and (Get-Print) -eq $four)
   Close-App
+  # Files named on the command line, as Explorer does it.
+  Rename-Item "$root\away" 'mine'; Copy-Item $plan "$mine\two words & ünï.lyne"; Remove-Item -Recurse $data
+  Open-App "$mine\two words & ünï.lyne"
+  Check "a file can be opened at launch" ((Get-Print) -eq $one -and (Title) -eq 'two words & ünï - lyne' -and (Get-Content "$data\current.txt" -Raw) -eq "$mine\two words & ünï.lyne")
+  Close-App; Open-App 'mine\two words & ünï.lyne'
+  Check 'also by a path relative to the current folder' ((Get-Print) -eq $one -and (Get-Content "$data\current.txt" -Raw) -eq "$mine\two words & ünï.lyne"); Close-App
+  Open-App "$mine\bad.lyne"; $said = Read-Message
+  Check 'a damaged one is mentioned, and the last board opens' ($said -match 'damaged' -and (Get-Print) -eq $one); Close-App
+  # Without LYNE_DATA lyne allows one window. Point the normal location at the scratch folder.
+  if (Get-Process lyne -ErrorAction Ignore) { 'skip  handing a file over: lyne is already open' } else {
+    $real = $env:LOCALAPPDATA; $env:LYNE_DATA = $null; $env:LOCALAPPDATA = $root
+    try {
+      Open-App; Draw 500 420; $two = Get-Print
+      $again = Start-Process $exe "`"$plan`"" -PassThru; $gone = $again.WaitForExit(6000); Start-Sleep -Milliseconds 400
+      Check 'a second launch hands its file to the open window' ($gone -and (Get-Print) -eq $one -and (Title) -eq 'Plän 图 - lyne')
+      Press 1; [void](Wait-Dialog); $again = Start-Process $exe "`"$root\lyne\board.lyne`"" -PassThru; $gone = $again.WaitForExit(6000)
+      [void][Dlg]::PostMessage([Dlg]::Dialog($p.Id), 0x111, [IntPtr]2, [IntPtr]0); [void](Wait-Dialog $false); Start-Sleep -Milliseconds 400
+      Check 'even while a dialog is open, once it closes' ($gone -and (Get-Print) -eq $two -and (Title) -eq 'lyne')
+      Close-App
+    } finally { $env:LYNE_DATA = $data; $env:LOCALAPPDATA = $real }
+  }
 } finally {
   if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
   if (Test-Path $root) { Remove-Item -Recurse -Force $root }

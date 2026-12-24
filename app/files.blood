@@ -128,13 +128,46 @@ priv fn remember(dir: str, path: str) -> bool needs { std.sys.Fs } {
     } catch { _ => false }
 }
 
-/// The board to start with, and where it is kept.
-priv fn first_board(k: f32) -> (board.Saved, Home) needs { std.sys.Fs, std.sys.Env } {
+/// The file named on the command line, as Explorer does for a double-clicked board, or "".
+priv fn asked_for() -> str needs { lyne.win.Sys, std.Unsafe } {
+    let line = read_wide(lyne.win.Sys.command_line())
+    // The program comes first, in quotes if its path has spaces.
+    let end = if line.starts_with("\"") { line.find_from("\"", 1u64) ?? line.len() } else { line.find(" ") ?? line.len() }
+    let from = end + 1u64
+    while from < line.len() && line.byte(from) == 0x20u8 { from += 1u64 }
+    if from >= line.len() { return "" }
+    let to = line.len()
+    if line.byte(from) == 0x22u8 {
+        from += 1u64
+        to = line.find_from("\"", from) ?? to
+    }
+    while to > from && line.byte(to - 1u64) == 0x20u8 { to -= 1u64 }
+    if to <= from { return "" }
+    let path = line[from..to].clone()
+    // Relative to where lyne was started from, which it may not be later on.
+    let room = 32768u64
+    let out = lyne.win.Sys.alloc(0x40u32, room * 2u64)
+    let n = lyne.win.Sys.full_path(wide(path), room.to_u32(), out, 0u64).to_u64()
+    if n == 0u64 || n >= room { return path.clone() }
+    read_wide(out)
+}
+
+/// The board to start with, and where it is kept. `given` is a file asked for, or "".
+priv fn first_board(k: f32, given: str) -> (board.Saved, Home) needs { std.sys.Fs, std.sys.Env } {
     let dir = folder() ?? ""
     let blank = board.Saved { board: board.Board.new(k), place: board.Place {} }
     if dir.is_empty() { return (blank, Home { dir, path: "", safe: false }) }
+    let trouble = ""
+    if !given.is_empty() {
+        if (try std.sys.Fs.read(given)).ok() is .Some(bytes) {
+            if board.decode(bytes, k) is .Some(saved) { return (saved, Home { dir, path: given.clone() }) }
+            trouble = "This file isn't a lyne board, or it is damaged. It hasn't been changed.\n\n${given}"
+        } else {
+            trouble = "This file couldn't be read:\n\n${given}"
+        }
+    }
     let path = (try std.sys.Fs.read_text("${dir}\\current.txt")).ok() ?? ""
-    let home = Home { dir: dir.clone(), path: if path.is_empty() { untitled(dir, 1u64) } else { path } }
+    let home = Home { dir: dir.clone(), path: if path.is_empty() { untitled(dir, 1u64) } else { path }, trouble }
     if is_untitled(home, home.path) {
         let (saved, safe) = open_untitled(home.path, k)
         home.safe = safe
@@ -143,7 +176,8 @@ priv fn first_board(k: f32) -> (board.Saved, Home) needs { std.sys.Fs, std.sys.E
     if (try std.sys.Fs.read(home.path)).ok() is .Some(bytes) {
         if board.decode(bytes, k) is .Some(saved) { return (saved, home) }
     }
-    home.trouble = "This board couldn't be opened:\n\n${home.path}\n\nlyne has left it as it is and started a new one."
+    let first = if home.trouble.is_empty() { "" } else { "${home.trouble}\n\n" }
+    home.trouble = "${first}This board couldn't be opened:\n\n${home.path}\n\nlyne has left it as it is and started a new one."
     if free_name(dir) is .Some(free) {
         home.path = free
         let _ = remember(dir, home.path)
@@ -176,8 +210,8 @@ priv fn rescue(home: Home, b: board.Board, place: board.Place) needs { std.sys.F
     if save(Home { dir: home.dir.clone(), path: path.clone() }, b, place) { let _ = remember(home.dir, path) }
 }
 
-/// Does what was asked for. Returns whether the board on screen has just been saved or replaced.
-priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Wanted, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+/// Does what was asked for. `given` is the file to open, or "" to ask for one. Returns whether the board on screen has just been saved or replaced.
+priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Wanted, given: str, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
     let auto = is_untitled(home, home.path)
     if wanted == .Save && home.safe && !auto {
         if save(home, b, place) { return true }
@@ -201,7 +235,10 @@ priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Want
     }
     if wanted == .New && auto && home.safe && b.is_empty() { return false }
     let picked = ""
-    if wanted == .Open {
+    if wanted == .Open && !given.is_empty() {
+        if home.safe && same_path(given, home.path) { return false }
+        picked = given.clone()
+    } else if wanted == .Open {
         let start = if home.path.is_empty() { "" } else { home.path[0u64..name_at(home.path)].clone() }
         let .Some(path) = ask_where(hwnd, false, "Open a board", "lyne board|*.lyne|", "lyne", "", start) else { return false }
         if home.safe && same_path(path, home.path) { return false }
@@ -293,19 +330,33 @@ priv fn ask_where(hwnd: u64, saving: bool, title: str, kinds: str, ending: str, 
     words.write_at(12u64, if saving { 0x8080Eu64 } else { 0x8180Cu64 })
     words.write_at(13u64, wide(ending))
     if lyne.win.Sys.call(ask, form, 0u32, 0u64, 0i64).to_u64() & 0xFFFFFFFFu64 == 0u64 { return .None }
+    .Some(read_wide(file))
+}
+
+/// How many 16-bit units come before the closing NUL.
+priv fn wide_length(at: u64) -> u64 needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u16>(at)
+    let n = 0u64
+    while p.read_at(n) != 0u16 { n += 1u64 }
+    n
+}
+
+/// Text Windows left at `at`, up to its closing NUL.
+priv fn read_wide(at: u64) -> str needs { std.Unsafe } {
+    let path = std.ffi.MutPtr.from_raw<u16>(at)
+    let most = wide_length(at)
     let out: Vec<u8> = []
     let i = 0u64
     while i < most {
         let c = path.read_at(i).to_u32()
         i += 1u64
-        if c == 0u32 { break }
         if c >= 0xD800u32 && c < 0xDC00u32 && i < most {
             c = 0x10000u32 + ((c - 0xD800u32) << 10u32) + ((path.read_at(i).to_u32() - 0xDC00u32) & 0x3FFu32)
             i += 1u64
         }
         push_utf8(mut out, c)
     }
-    (try std.text.from_utf8(out)).ok()
+    (try std.text.from_utf8(out)).ok() ?? ""
 }
 
 priv fn push_utf8(mut out: Vec<u8>, c: u32) {

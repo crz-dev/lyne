@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="96" alt="">
+
 # lyne
 
 A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](https://github.com/anomalyco/blood).
@@ -11,9 +13,9 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 - **Arrows that stick** to shapes and follow them around, and bend by their middle.
 - **Turn anything** by the round handle above it. Right angles catch gently, labels turn along and arrows stay attached.
 - **Handwritten text and labels**, sharp at every zoom.
-- **Opens in about 34 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 880 KB that uses about 23 MB of memory and no CPU while idle.
+- **Opens in about 34 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 920 KB that uses about 24 MB of memory and no CPU while idle.
 - **Saves by itself.** Close it and it reopens where you left off: drawing, view, tool and window.
-- **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Copied shapes can be pasted into another board.
+- **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Double-click the file to open it again. Copied shapes can be pasted into another board.
 - **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as a sharp PNG.
 - **Light and dark.**
 
@@ -56,8 +58,19 @@ pwsh tools/autosave-test.ps1   # checks saving in real windows, in a temporary f
 pwsh tools/boards-test.ps1     # names, opens and switches boards through the real Windows dialogs
 pwsh tools/export-test.ps1     # saves pictures through the real Windows dialog, in a temporary folder
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
+pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
 ```
+
+## Install
+
+```powershell
+pwsh tools/install.ps1              # copies the built lyne.exe to %LOCALAPPDATA%\Programs\lyne and has .lyne files open with it
+pwsh tools/install.ps1 -StartMenu   # also adds it to the Start menu
+pwsh tools/install.ps1 -Remove      # undoes all of that, and leaves your boards alone
+```
+
+This is for your user only and needs no administrator rights. Run it again after building a newer version.
 
 ## Layout
 
