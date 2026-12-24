@@ -1,0 +1,90 @@
+/// The save file: a short header, every shape, then a checksum. All numbers are little-endian.
+///
+///   "LYNE", version, tool, camera x, camera y, zoom, window (left, top, right, bottom, maximised),
+///   shape count, then for each shape: ink, half-thickness, point count, points (x, y)
+namespace board
+
+priv const MAGIC: u32 = 0x454E594C
+priv const VERSION: u32 = 1
+priv const HEADER: u64 = 48
+
+/// Where the window was. Empty (`right <= left`) means unknown.
+@derive(Copy, Eq, Show)
+pub struct Place { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0, maximised: bool = false }
+
+pub struct Saved { board: Board, place: Place }
+
+/// FNV-1a over 32-bit words: enough to notice a damaged or cut-off file.
+priv fn checksum(bytes: [u8], end: u64) -> u64 {
+    let h = 0xCBF29CE484222325u64
+    let i = 0u64
+    while i + 4u64 <= end {
+        h = (h ^ std.bytes.load_u32_le(bytes, i).to_u64()).wrapping_mul(0x100000001B3u64)
+        i += 4u64
+    }
+    h
+}
+
+pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(VERSION)
+    out.push_u32_le(match b.tool { .Hand => 0u32, .Pen => 1u32, .Rect => 2u32 })
+    for v in [b.cam.x, b.cam.y, b.zoom] { out.push_u32_le(v.to_bits()) }
+    for v in [place.left, place.top, place.right, place.bottom] { out.push_u32_le((v.to_i64() & 0xFFFFFFFFi64).to_u32()) }
+    out.push_u32_le(if place.maximised { 1u32 } else { 0u32 })
+    out.push_u32_le(b.shapes.len().to_u32())
+    for i in 0..b.shapes.len() {
+        out.push_u32_le(b.shapes[i].ink)
+        out.push_u32_le(b.shapes[i].r.to_bits())
+        let n = b.shapes[i].pts.len()
+        out.push_u32_le(n.to_u32())
+        for j in 0..n {
+            let p = b.shapes[i].pts[j]
+            out.push_u32_le(p.x.to_bits())
+            out.push_u32_le(p.y.to_bits())
+        }
+    }
+    let sum = checksum(out.view_of(), out.len())
+    out.push_u64_le(sum)
+    out
+}
+
+/// Reads a save file for a display with `k` pixels per interface unit. `.None` if it is damaged,
+/// or was written by a newer lyne.
+pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
+    if bytes.len() < HEADER + 8u64 || bytes.len() % 4u64 != 0u64 { return .None }
+    let end = bytes.len() - 8u64
+    if std.bytes.load_u32_le(bytes, 0u64) != MAGIC || std.bytes.load_u32_le(bytes, 4u64) != VERSION { return .None }
+    if std.bytes.load_u64_le(bytes, end) != checksum(bytes, end) { return .None }
+    let b = Board.new(k)
+    b.tool = match std.bytes.load_u32_le(bytes, 8u64) { 0 => Tool.Hand, 2 => Tool.Rect, _ => Tool.Pen }
+    b.cam = Pt { x: std.f32.from_bits(std.bytes.load_u32_le(bytes, 12u64)), y: std.f32.from_bits(std.bytes.load_u32_le(bytes, 16u64)) }
+    b.zoom = std.f32.from_bits(std.bytes.load_u32_le(bytes, 20u64))
+    if !b.cam.x.is_finite() || !b.cam.y.is_finite() || !(b.zoom >= 0.1 && b.zoom <= 20.0) { return .None }
+    let place = Place {
+        left: std.bytes.load_i32_le(bytes, 24u64), top: std.bytes.load_i32_le(bytes, 28u64)
+        right: std.bytes.load_i32_le(bytes, 32u64), bottom: std.bytes.load_i32_le(bytes, 36u64)
+        maximised: std.bytes.load_u32_le(bytes, 40u64) == 1u32
+    }
+    let count = std.bytes.load_u32_le(bytes, 44u64).to_u64()
+    let at = HEADER
+    for _ in 0..count {
+        if at + 12u64 > end { return .None }
+        let s = Shape { ink: std.bytes.load_u32_le(bytes, at), r: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 4u64)) }
+        let n = std.bytes.load_u32_le(bytes, at + 8u64).to_u64()
+        at += 12u64
+        if n == 0u64 || at + n * 8u64 > end || !(s.r > 0.0 && s.r < 10000.0) { return .None }
+        s.pts = Vec.with_capacity<Pt>(n)
+        for _ in 0..n {
+            let p = Pt { x: std.f32.from_bits(std.bytes.load_u32_le(bytes, at)), y: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 4u64)) }
+            if !p.x.is_finite() || !p.y.is_finite() { return .None }
+            s.pts.push(p)
+            at += 8u64
+        }
+        measure(mut s)
+        b.shapes.push(s)
+    }
+    if at != end { return .None }
+    .Some(Saved { board: b, place })
+}

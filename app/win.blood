@@ -25,7 +25,24 @@ pub struct Spot { x: i32 = 0, y: i32 = 0 }
 @repr(C) @derive(Copy)
 pub struct Track { size: u32 = 24, flags: u32 = 2, hwnd: u64, hover: u32 = 0, pad: u32 = 0 }
 
+/// WINDOWPLACEMENT.
+@repr(C) @derive(Copy)
+pub struct Placement { size: u32 = 44, flags: u32 = 0, show: u32 = 0, min: Spot = Spot {}, max: Spot = Spot {}, normal: Rect = Rect {} }
+
 pub extern service Sys {
+    fn mutex(security: u64, own: i32, name: u64) -> u64 = "CreateMutexW";
+    fn error() -> u32 = "GetLastError";
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn post(hwnd: u64, kind: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    fn sleep(ms: u32) = "Sleep";
+    fn find(class: u64, title: u64) -> u64 = "FindWindowW";
+    fn minimised(hwnd: u64) -> i32 = "IsIconic";
+    fn to_front(hwnd: u64) -> i32 = "SetForegroundWindow";
+    fn placement(hwnd: u64, mut p: Placement) -> i32 = "GetWindowPlacement";
+    fn set_placement(hwnd: u64, p: Placement) -> i32 = "SetWindowPlacement";
+    fn title(hwnd: u64, text: u64) -> i32 = "SetWindowTextW";
+    fn timer(hwnd: u64, id: u64, ms: u32, call: u64) -> u64 = "SetTimer";
+    fn stop_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
     fn peek(mut m: Msg, hwnd: u64, lo: u32, hi: u32, remove: u32) -> i32 = "PeekMessageW";
     fn capture(hwnd: u64) -> u64 = "SetCapture";
     fn uncapture() -> i32 = "ReleaseCapture";

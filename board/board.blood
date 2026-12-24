@@ -34,6 +34,8 @@ pub struct Board {
     h: f32 = 0.0
     k: f32 = 1.0
     dirty: Area = Area {}
+    /// Goes up with every change worth saving.
+    edits: u64 = 0
     /// Words shown on the board. The window fills in their pixels.
     percent: ink.Label = ink.Label {}
     hint: ink.Label = ink.Label {}
@@ -222,9 +224,12 @@ priv fn finish(mut b: Board) {
         }
     } else {
         s.pts.push(b.last)
+        // While drawing, the bounds also covered the raw mouse positions around the curve.
+        measure(mut s)
     }
     b.shapes.push(s)
     b.undone.clear()
+    b.edits += 1u64
     touch_bars(mut b)
 }
 
@@ -243,6 +248,7 @@ pub fn Board.undo(mut b: Board) {
     let area = cover(b, s)
     touch(mut b, area)
     b.undone.push(s)
+    b.edits += 1u64
     touch_bars(mut b)
     if b.shapes.len() == 0u64 { b.touch_all() }
 }
@@ -253,6 +259,7 @@ pub fn Board.redo(mut b: Board) {
     let area = cover(b, s)
     touch(mut b, area)
     b.shapes.push(s)
+    b.edits += 1u64
     touch_bars(mut b)
     if b.shapes.len() == 1u64 { b.touch_all() }
 }
@@ -264,12 +271,14 @@ pub fn Board.zoom_at(mut b: Board, p: Pt, to: f32) {
     if b.drag == .Draw { return }
     let still = b.to_board(p)
     b.zoom = high(0.1, low(20.0, to))
+    b.edits += 1u64
     b.cam = Pt { x: still.x - p.x / scale(b), y: still.y - p.y / scale(b) }
     b.touch_all()
 }
 
 pub fn Board.pan(mut b: Board, dx: f32, dy: f32) {
     if b.drag == .Draw { return }
+    b.edits += 1u64
     b.cam = Pt { x: b.cam.x - dx / scale(b), y: b.cam.y - dy / scale(b) }
     b.touch_all()
 }
@@ -287,6 +296,7 @@ pub fn Board.resize(mut b: Board, w: f32, h: f32) {
 priv fn choose(mut b: Board, t: Tool) {
     if b.drag == .Draw { return }
     b.tool = t
+    b.edits += 1u64
     touch_bars(mut b)
 }
 

@@ -1,0 +1,59 @@
+namespace board
+
+priv fn sample() -> Board {
+    let b = Board.new(1.0)
+    b.resize(640.0, 480.0)
+    b.down(Pt { x: 100.0, y: 150.0 }, false)
+    b.moved(Pt { x: 160.0, y: 190.0 })
+    b.moved(Pt { x: 220.0, y: 140.0 })
+    b.up()
+    b.key(0x52u64, false, false)
+    b.down(Pt { x: 300.0, y: 200.0 }, false)
+    b.moved(Pt { x: 420.0, y: 330.0 })
+    b.up()
+    b.wheel(Pt { x: 50.0, y: 90.0 }, 120.0, false, true)
+    b
+}
+
+priv const PLACE: Place = Place { left: -1200, top: 40, right: 0, bottom: 900, maximised: true }
+
+test "a saved board comes back the same" {
+    let b = sample()
+    let bytes = encode(b, PLACE)
+    let .Some(back) = decode(bytes.view_of(), 1.0) else { assert false; return }
+    assert back.place == PLACE
+    assert back.board.shapes.len() == 2u64
+    assert back.board.tool == .Rect
+    // Saving it again gives the same file, so nothing was lost or changed.
+    let again = encode(back.board, back.place)
+    assert again.len() == bytes.len()
+    for i in 0..bytes.len() { assert again.view_of()[i] == bytes.view_of()[i] }
+    // The areas used to decide what to redraw are rebuilt too.
+    for i in 0..2u64 {
+        assert back.board.shapes[i].x0 == b.shapes[i].x0 && back.board.shapes[i].y1 == b.shapes[i].y1
+    }
+}
+
+test "an empty board can be saved" {
+    let bytes = encode(Board.new(1.0), Place {})
+    assert decode(bytes.view_of(), 1.0).is_some()
+}
+
+test "cut-off files are refused at every length" {
+    let bytes = encode(sample(), PLACE)
+    let all = bytes.view_of()
+    for n in 0..all.len() { assert decode(all[0..n], 1.0).is_none() }
+}
+
+test "a change to any byte is noticed" {
+    let bytes = encode(sample(), PLACE)
+    let copy: Vec<u8> = []
+    for i in 0..bytes.len() { copy.push(bytes.view_of()[i]) }
+    for i in 0..copy.len() {
+        let was = copy[i]
+        copy[i] = was ^ 0x10u8
+        assert decode(copy, 1.0).is_none()
+        copy[i] = was
+    }
+    assert decode(copy, 1.0).is_some()
+}

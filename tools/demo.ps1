@@ -4,6 +4,8 @@ $ErrorActionPreference = 'Stop'
 $src = Get-Content "$PSScriptRoot\measure.ps1" -Raw
 $from = $src.IndexOf('Add-Type -AssemblyName'); $to = $src.IndexOf('$Exe = (Resolve-Path')
 Invoke-Expression $src.Substring($from, $to - $from)
+# Keep away from the real saved board.
+$env:LYNE_DATA = Join-Path ([IO.Path]::GetTempPath()) "lyne-demo-$PID"
 $p = Start-Process "$PSScriptRoot\..\build\lyne.exe" -PassThru
 $h = [IntPtr]::Zero; $sw = [Diagnostics.Stopwatch]::StartNew()
 while ($h -eq [IntPtr]::Zero -and $sw.ElapsedMilliseconds -lt 15000) { $h = [LyneProbe]::Find($p.Id) }
@@ -57,3 +59,4 @@ $q = New-Object W.N+P; $q.X = 590; $q.Y = 480; [void][W.N]::ClientToScreen($h, [
 $a.Dispose(); $u.Dispose(); $r.Dispose()
 $p.Refresh(); 'running {0}, working set {1:n1} MB' -f (-not $p.HasExited), ($p.WorkingSet64 / 1MB)
 [void][LyneProbe]::PostMessage($h, 0x10, 0, 0); if (-not $p.WaitForExit(2000)) { $p.Kill(); 'had to force-close' }; "exit code $($p.ExitCode)"
+if (Test-Path $env:LYNE_DATA) { Remove-Item -Recurse $env:LYNE_DATA }

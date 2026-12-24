@@ -1,5 +1,5 @@
 # Measures lyne's launch time, memory, and idle CPU. Only touches processes it starts itself.
-param([string]$Exe = "$PSScriptRoot\..\build\lyne.exe", [int]$Runs = 15, [string]$Shot = "")
+param([string]$Exe = "$PSScriptRoot\..\build\lyne.exe", [int]$Runs = 15, [string]$Shot = "", [string]$Data = "")
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing.Common,System.Drawing.Primitives,System.Diagnostics.Process,System.ComponentModel.Primitives,System.Collections,System.Runtime,Microsoft.Win32.Primitives,System.Private.Windows.GdiPlus,System.Private.Windows.Core -TypeDefinition @"
@@ -27,6 +27,9 @@ public static class LyneProbe {
 }
 "@
 $Exe = (Resolve-Path $Exe).Path
+# Keep away from the real saved board. Pass -Data to measure opening a particular one.
+$scratch = Join-Path ([IO.Path]::GetTempPath()) "lyne-measure-$PID"
+$env:LYNE_DATA = if ($Data) { $Data } else { $scratch }
 function Stop-Mine($p, $h) { if (!$p.HasExited) { [void][LyneProbe]::PostMessage($h, 0x10, 0, 0); if (!$p.WaitForExit(2000)) { $p.Kill() ; 'note: had to force-close' } } }
 $vis = @(); $draw = @()
 foreach ($i in 1..$Runs) { $p = $null; $h = [IntPtr]::Zero; $r = [LyneProbe]::Launch($Exe, [ref]$p, [ref]$h); $vis += $r[0]; $draw += $r[1]; Stop-Mine $p $h }
@@ -40,3 +43,4 @@ Start-Sleep 1; "idle, after mouse moves: $(Get-Cores 4) cores"
 $p.Refresh(); 'working set {0:n1} MB, private bytes {1:n1} MB' -f ($p.WorkingSet64/1MB), ($p.PrivateMemorySize64/1MB)
 if ($Shot) { $b = [LyneProbe]::Grab($h); $b.Save($Shot); $b.Dispose() }
 Stop-Mine $p $h
+if (Test-Path $scratch) { Remove-Item -Recurse $scratch }

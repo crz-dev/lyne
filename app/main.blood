@@ -22,6 +22,8 @@ pub fn window_proc(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 {
             lyne.win.Sys.quit(0i32)
             return 0i64
         }
+        // Moves and resizes arrive only here. Wake `main` so it redraws and remembers the place.
+        if kind == 0x0003u32 || kind == 0x0005u32 { let _ = lyne.win.Sys.post(hwnd, 0u32, 0u64, 0i64) }
         // The picture covers the window, so erasing first would only flicker.
         if kind == 0x0014u32 { return 1i64 }
         if kind == 0x000Fu32 {
@@ -183,11 +185,73 @@ priv fn input(hwnd: u64, mut b: board.Board, m: lyne.win.Msg) -> bool needs { ly
     true
 }
 
-priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+/// The folder that holds the saved board. `LYNE_DATA` overrides it, which the test scripts use to
+/// stay away from real drawings.
+priv fn folder() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("LYNE_DATA") is .Some(dir) { return .Some(dir) }
+    let .Some(base) = std.sys.Env.var("LOCALAPPDATA") else { return .None }
+    .Some("${base}\\lyne")
+}
+
+/// Writes the board, replacing the old file only once the new one is complete.
+priv fn save(dir: str, b: board.Board, place: board.Place) -> bool needs { std.sys.Fs } {
+    let bytes = board.encode(b, place)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("${dir}\\board.lyne", bytes.view_of())?
+        true
+    } catch { _ => false }
+}
+
+/// Opens the saved board. One that cannot be read is moved aside, never overwritten.
+/// The flag is false if a file is there but could be neither read nor moved.
+priv fn open(dir: str, k: f32) -> (board.Saved, bool) needs { std.sys.Fs } {
+    let path = "${dir}\\board.lyne"
+    let blank = board.Saved { board: board.Board.new(k), place: board.Place {} }
+    if !(std.sys.Fs.exists(path) ?? true) { return (blank, true) }
+    // Failing to read is not damage: another program may be holding the file. Leave it alone.
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return (blank, false) }
+    if board.decode(bytes, k) is .Some(saved) { return (saved, true) }
+    for i in 1..100u64 {
+        let aside = "${dir}\\board-unreadable-${i}.lyne"
+        if std.sys.Fs.exists(aside) ?? true { continue }
+        let moved = try { std.sys.Fs.rename(path, aside)?; true } catch { _ => false }
+        return (blank, moved)
+    }
+    (blank, false)
+}
+
+/// Where the window is now, or `was` once it has closed.
+priv fn place_of(hwnd: u64, was: board.Place) -> board.Place needs { lyne.win.Sys } {
+    let p = lyne.win.Placement {}
+    if lyne.win.Sys.placement(hwnd, mut p) == 0i32 { return was }
+    // A minimised window keeps the maximised state it will return to.
+    let maximised = if p.show == 2u32 { (p.flags & 2u32) != 0u32 } else { p.show == 3u32 }
+    board.Place { left: p.normal.left, top: p.normal.top, right: p.normal.right, bottom: p.normal.bottom, maximised }
+}
+
+/// Two windows would overwrite each other's board, so a second launch brings the first forward.
+/// Returns whether this process should carry on.
+priv fn only_one(class: u64) -> bool needs { lyne.win.Sys, std.Unsafe } {
+    let lock = lyne.win.Sys.mutex(0u64, 1i32, wide("Local\\lyne-board"))
+    if lyne.win.Sys.error() != 183u32 { return true }
+    let other = lyne.win.Sys.find(class, 0u64)
+    if other != 0u64 {
+        if lyne.win.Sys.minimised(other) != 0i32 { let _ = lyne.win.Sys.show(other, 9i32) }
+        let _ = lyne.win.Sys.to_front(other)
+        return false
+    }
+    // The other one is closing: let it finish saving first.
+    let got = lyne.win.Sys.wait(lock, 5000u32)
+    got == 0u32 || got == 0x80u32
+}
+
+priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
     let _ = lyne.win.Sys.dpi_aware(-4i64)
     let k = lyne.win.Sys.system_dpi().to_f32() / 96.0
     let instance = lyne.win.Sys.module(0u64)
     let name = wide("lyne")
+    if std.sys.Env.var("LYNE_DATA").is_none() && !only_one(name) { return 0u8 }
     let cursors = [lyne.win.Sys.cursor(0u64, 32512u64), lyne.win.Sys.cursor(0u64, 32515u64), lyne.win.Sys.cursor(0u64, 32649u64)]
     let atom = lyne.win.Sys.register(lyne.win.Class {
         style: 0u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 24i32, instance
@@ -201,19 +265,38 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
     let _ = lyne.win.Sys.attribute(hwnd, 3u32, 1u32, 4u32)
     let _ = lyne.win.Sys.attribute(hwnd, 20u32, 1u32, 4u32)
     let _ = lyne.win.Sys.set_slot(hwnd, PICTURE, lyne.win.Sys.memory_dc(0u64))
-    let b = board.Board.new(k)
+    let dir = folder() ?? ""
+    let (saved, safe) = if dir.is_empty() { (board.Saved { board: board.Board.new(k), place: board.Place {} }, false) } else { open(dir, k) }
+    let b = saved.board
+    let place = saved.place
+    if place.right > place.left && place.bottom > place.top {
+        // Windows moves this back on screen if that display is gone.
+        let normal = lyne.win.Rect { left: place.left, top: place.top, right: place.right, bottom: place.bottom }
+        let _ = lyne.win.Sys.set_placement(hwnd, lyne.win.Placement { normal })
+    }
     let pixels: Vec<u32> = []
     // Draw first, then show: the window's very first frame is the finished one.
     refresh(hwnd, mut b, mut pixels)
-    let _ = lyne.win.Sys.show(hwnd, 5i32)
+    let _ = lyne.win.Sys.show(hwnd, if place.maximised { 3i32 } else { 5i32 })
+    refresh(hwnd, mut b, mut pixels)
     // Text waits until the window is up, because loading a font takes longer than everything above.
     let face = wide("Segoe UI")
     b.hint = words("Draw anything.  Hold Space and drag to move, Ctrl + scroll to zoom.", 15.0 * k, 400i32, 0xFF6C6C78u32, face)
     let shown = 0u64
     let pointer = 0u64
     b.touch_all()
+    place = place_of(hwnd, place)
+    let kept = b.edits
+    let kept_place = place
+    let waiting = false
+    let plain_title = true
+    if !safe {
+        plain_title = false
+        let _ = lyne.win.Sys.title(hwnd, wide("lyne (autosave is off: the saved board can't be opened)"))
+    }
     let m = lyne.win.Msg {}
-    loop {
+    let running = true
+    while running {
         if b.percent_now() != shown {
             shown = b.percent_now()
             b.percent = words("${shown}%", 13.0 * k, 600i32, 0xFFC9C9D2u32, face)
@@ -221,15 +304,45 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
         }
         refresh(hwnd, mut b, mut pixels)
         if lyne.win.Sys.next(mut m, 0u64, 0u32, 0u32) <= 0i32 { break }
+        let due = false
         // Apply everything that is waiting, then draw once.
         let more = true
         while more {
-            if m.kind == 0x0012u32 { return 0u8 }
+            if m.kind == 0x0012u32 {
+                running = false
+                break
+            }
+            if m.kind == 0x0113u32 { due = true }
             if !input(hwnd, mut b, m) {
+                // This message may close the window, after which its place is unknown.
+                place = place_of(hwnd, place)
                 let _ = lyne.win.Sys.translate(m)
                 let _ = lyne.win.Sys.dispatch(m)
             }
             more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+        }
+        place = place_of(hwnd, place)
+        let unsaved = safe && (b.edits != kept || place != kept_place)
+        if running && unsaved && !waiting {
+            waiting = true
+            // Bigger boards are saved a little less often.
+            let _ = lyne.win.Sys.timer(hwnd, 1u64, (400u64 + std.num.min(b.shapes.len() / 10u64, 2000u64)).to_u32(), 0u64)
+        }
+        if running && due && !b.busy() {
+            if !unsaved || save(dir, b, place) {
+                kept = b.edits
+                kept_place = place
+                waiting = false
+                let _ = lyne.win.Sys.stop_timer(hwnd, 1u64)
+                if !plain_title && safe {
+                    plain_title = true
+                    let _ = lyne.win.Sys.title(hwnd, name)
+                }
+            } else if plain_title {
+                // The timer keeps running, so this is tried again.
+                plain_title = false
+                let _ = lyne.win.Sys.title(hwnd, wide("lyne (couldn't save, trying again)"))
+            }
         }
         let want = b.pointer(held(0x20i32))
         if want != pointer {
@@ -238,9 +351,16 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
             let _ = lyne.win.Sys.set_cursor(cursors[want])
         }
     }
+    // The window is already gone, so nobody waits for this last save.
+    if safe && (b.edits != kept || place != kept_place) {
+        for _ in 0..20u64 {
+            if save(dir, b, place) { break }
+            lyne.win.Sys.sleep(100u32)
+        }
+    }
     0u8
 }
 
 pub fn main() -> u8 {
-    provide { lyne.win.Sys, std.Unsafe, std.tasks.PoolTasks } { run() }
+    provide { lyne.win.Sys, std.Unsafe, std.tasks.PoolTasks, std.sys.Host } { run() }
 }
