@@ -1,0 +1,39 @@
+namespace bench
+
+/// `shapes` hand-sized boxes (4 strokes each), scattered over the frame.
+priv fn boxes(shapes: u64, w: f32, h: f32, size: f32) -> Vec<ink.Seg> {
+    let v: Vec<ink.Seg> = []
+    let seed = 12345u64
+    for _ in 0..shapes {
+        seed = (seed * 1103515245u64 + 12345u64) % 2147483648u64
+        let x = (seed % 10007u64).to_f32() / 10007.0 * w
+        seed = (seed * 1103515245u64 + 12345u64) % 2147483648u64
+        let y = (seed % 10007u64).to_f32() / 10007.0 * h
+        let b = size * 0.6
+        v.push(ink.Seg { x0: x, y0: y, x1: x + size, y1: y + 3.0, r: 1.25, ink: 0xFFEBEBF0u32 })
+        v.push(ink.Seg { x0: x + size, y0: y + 3.0, x1: x + size - 2.0, y1: y + b, r: 1.25, ink: 0xFFEBEBF0u32 })
+        v.push(ink.Seg { x0: x + size - 2.0, y0: y + b, x1: x + 1.0, y1: y + b - 2.0, r: 1.25, ink: 0xFF788CFFu32 })
+        v.push(ink.Seg { x0: x + 1.0, y0: y + b - 2.0, x1: x, y1: y, r: 1.25, ink: 0xFF788CFFu32 })
+    }
+    v
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w = 3440u64
+    let h = 1440u64
+    provide { std.tasks.PoolTasks } {
+        for n in [0u64, 100u64, 1000u64, 10000u64] {
+            let scene = ink.Scene { under: boxes(n, w.to_f32(), h.to_f32(), 60.0) }
+            let all = ink.Block { x0: 0, y0: 0, x1: w, y1: h }
+            let px = Vec.filled<u32>(w * h, 0u32)
+            let times: Vec<u64> = []
+            for _ in 0..60u64 {
+                let t = std.perf.now_ns()
+                ink.paint(mut px, w, all, 0xFF111113u32, scene, [])
+                times.push(std.perf.now_ns() - t)
+            }
+            times.sort()
+            std.sys.Stdio.write_out("${n} shapes: median ${times[30] / 1000u64} us, slowest ${times[59] / 1000u64} us, check ${px[720u64 * w + 1700u64]}\n")?
+        }
+    }
+}

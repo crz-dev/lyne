@@ -1,0 +1,13 @@
+/// The lyne window: Win32 called directly from Blood, with no C and no graphics driver.
+Package {
+    name: "lyne"
+    version: "0.1.0"
+    entry: "lyne.main"
+    deps: [Dep { name: "board" }, Dep { name: "ink" }]
+    ffi: .Some { value: Ffi {
+        symbols: ["*"]
+        windows: Link {
+            libs: ["user32", "gdi32", "dwmapi"]
+        }
+    } }
+}

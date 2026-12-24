@@ -1,0 +1,2 @@
+/// The whiteboard itself: shapes, tools, camera, undo and toolbar. No windows and no OS calls.
+Package { name: "board", version: "0.1.0", deps: [Dep { name: "ink" }] }

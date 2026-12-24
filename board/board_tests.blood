@@ -1,0 +1,131 @@
+namespace board
+
+priv fn at(x: f32, y: f32) -> Pt { Pt { x, y } }
+
+priv fn fresh() -> Board {
+    let b = Board {}
+    b.resize(640.0, 480.0)
+    b
+}
+
+priv fn drag(mut b: Board, from: Pt, to: Pt) {
+    b.down(from, false)
+    for i in 1..=10u64 {
+        let t = i.to_f32() / 10.0
+        b.moved(at(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t + (if i % 2u64 == 0u64 { 6.0 } else { 0.0 })))
+    }
+    b.up()
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+/// Redraws incrementally, then from scratch, and counts pixels that differ.
+priv fn stale(mut b: Board, mut px: Vec<u32>) -> u64 needs { std.tasks.Tasks } {
+    let _ = b.paint(mut px)
+    let whole = Vec.filled<u32>(px.len(), 0u32)
+    b.touch_all()
+    let _ = b.paint(mut whole)
+    let n = 0u64
+    for i in 0..px.len() { if px[i] != whole[i] { n += 1u64 } }
+    n
+}
+
+test "redrawing only what changed matches a full redraw" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640u64 * 480u64, 0u32)
+        assert stale(mut b, mut px) == 0u64
+        b.down(at(100.0, 120.0), false)
+        assert stale(mut b, mut px) == 0u64
+        for i in 1..20u64 {
+            b.moved(at(100.0 + i.to_f32() * 17.3, 200.0 + (if i % 3u64 == 0u64 { 80.0 } else { -31.0 })))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
+        assert stale(mut b, mut px) == 0u64
+        b.key(0x52u64, false, false)
+        b.down(at(500.0, 400.0), false)
+        for i in 1..12u64 {
+            b.moved(at(500.0 - i.to_f32() * 40.0, 400.0 - i.to_f32() * 25.0))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
+        assert stale(mut b, mut px) == 0u64
+        b.undo()
+        assert stale(mut b, mut px) == 0u64
+        b.redo()
+        assert stale(mut b, mut px) == 0u64
+        b.wheel(at(300.0, 200.0), 120.0, false, true)
+        assert stale(mut b, mut px) == 0u64
+        b.undo()
+        b.undo()
+        assert stale(mut b, mut px) == 0u64
+    }
+}
+
+test "undo and redo walk through the shapes" {
+    let b = fresh()
+    drag(mut b, at(100.0, 150.0), at(300.0, 200.0))
+    drag(mut b, at(100.0, 250.0), at(300.0, 300.0))
+    assert b.shapes.len() == 2u64
+    b.key(0x5Au64, true, false)
+    assert b.shapes.len() == 1u64
+    b.key(0x5Au64, true, true)
+    assert b.shapes.len() == 2u64
+    b.undo()
+    drag(mut b, at(200.0, 150.0), at(300.0, 200.0))
+    b.redo()
+    assert b.shapes.len() == 2u64
+    b.undo()
+    b.undo()
+    b.undo()
+    assert b.shapes.len() == 0u64
+}
+
+test "zooming keeps the point under the mouse still" {
+    let b = fresh()
+    b.pan(33.0, -71.0)
+    let p = at(411.0, 97.0)
+    let was = b.to_board(p)
+    b.wheel(p, 120.0, false, true)
+    b.wheel(p, 360.0, false, true)
+    b.wheel(p, -120.0, false, true)
+    let now = b.to_board(p)
+    assert near(was.x, now.x) && near(was.y, now.y)
+    for _ in 0..200u64 { b.wheel(p, 120.0, false, true) }
+    assert b.percent_now() == 2000u64
+    for _ in 0..400u64 { b.wheel(p, -120.0, false, true) }
+    assert b.percent_now() == 10u64
+}
+
+test "holding Space pans instead of drawing" {
+    let b = fresh()
+    b.down(at(200.0, 200.0), true)
+    b.moved(at(250.0, 230.0))
+    b.up()
+    assert b.shapes.len() == 0u64
+    assert near(b.cam.x, -50.0) && near(b.cam.y, -30.0)
+}
+
+test "toolbar clicks pick tools and never draw" {
+    let b = fresh()
+    // The rectangle button is the third of the 215-wide bar centred in the window.
+    b.down(at(212.0 + 6.0 + 95.0, 39.0), false)
+    b.up()
+    assert b.tool == .Rect && b.shapes.len() == 0u64
+    b.down(at(212.0 + 6.0 + 19.0, 39.0), false)
+    b.up()
+    assert b.tool == .Hand
+}
+
+test "a stray click leaves no rectangle, but a pen click leaves a dot" {
+    let b = fresh()
+    b.key(0x52u64, false, false)
+    b.down(at(200.0, 200.0), false)
+    b.up()
+    assert b.shapes.len() == 0u64
+    b.key(0x50u64, false, false)
+    b.down(at(200.0, 200.0), false)
+    b.up()
+    assert b.shapes.len() == 1u64
+}

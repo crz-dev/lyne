@@ -1,0 +1,2 @@
+/// Times full redraws of a big scene at 3440x1440.
+Package { name: "bench", version: "0.1.0", entry: "bench.main", deps: [Dep { name: "ink" }] }

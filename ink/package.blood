@@ -1,0 +1,2 @@
+/// Pure software renderer: turns strokes into pixels. No windows, no OS calls, no FFI.
+Package { name: "ink", version: "0.1.0" }

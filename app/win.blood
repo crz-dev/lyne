@@ -1,0 +1,77 @@
+/// The handful of Windows calls lyne makes. Handles are plain machine words.
+namespace lyne.win
+
+@repr(C)
+pub struct Class { style: u32, proc: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>, extra: i32, window_extra: i32, instance: u64, icon: u64, cursor: u64, brush: u64, menu: u64, name: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Msg { hwnd: u64 = 0, kind: u32 = 0, w: u64 = 0, l: i64 = 0, time: u32 = 0, x: i32 = 0, y: i32 = 0, extra: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Rect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+/// BITMAPINFOHEADER for 32-bit pixels. A negative height puts the first row at the top.
+@repr(C) @derive(Copy)
+pub struct Bitmap { size: u32 = 40, width: i32, height: i32, planes: u16 = 1, bits: u16 = 32, packing: u32 = 0, bytes: u32 = 0, ppm_x: i32 = 0, ppm_y: i32 = 0, used: u32 = 0, important: u32 = 0 }
+
+/// PAINTSTRUCT.
+@repr(C)
+pub struct Paint { dc: u64 = 0, erase: i32 = 0, area: Rect = Rect {}, restore: i32 = 0, update: i32 = 0, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Spot { x: i32 = 0, y: i32 = 0 }
+
+/// TRACKMOUSEEVENT.
+@repr(C) @derive(Copy)
+pub struct Track { size: u32 = 24, flags: u32 = 2, hwnd: u64, hover: u32 = 0, pad: u32 = 0 }
+
+pub extern service Sys {
+    fn peek(mut m: Msg, hwnd: u64, lo: u32, hi: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn capture(hwnd: u64) -> u64 = "SetCapture";
+    fn uncapture() -> i32 = "ReleaseCapture";
+    fn key(code: i32) -> i16 = "GetKeyState";
+    fn to_client(hwnd: u64, mut p: Spot) -> i32 = "ScreenToClient";
+    fn track(mut t: Track) -> i32 = "TrackMouseEvent";
+    fn set_class(hwnd: u64, at: i32, value: u64) -> u64 = "SetClassLongPtrW";
+    fn set_cursor(cursor: u64) -> u64 = "SetCursor";
+    fn flush() -> i32 = "DwmFlush";
+    fn font(h: i32, w: i32, slant: i32, turn: i32, weight: i32, italic: u32, under: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, family: u32, name: u64) -> u64 = "CreateFontW";
+    fn text_color(dc: u64, color: u32) -> u32 = "SetTextColor";
+    fn text_back(dc: u64, color: u32) -> u32 = "SetBkColor";
+    fn text_size(dc: u64, @ptr s: [u16], n: i32, mut size: Spot) -> i32 = "GetTextExtentPoint32W";
+    fn text_out(dc: u64, x: i32, y: i32, @ptr s: [u16], n: i32) -> i32 = "TextOutW";
+    fn read(dc: u64, bitmap: u64, start: u32, lines: u32, @ptr mut pixels: [u32], mut info: Bitmap, usage: u32) -> i32 = "GetDIBits";
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
+    fn begin_paint(hwnd: u64, mut p: Paint) -> u64 = "BeginPaint";
+    fn end_paint(hwnd: u64, p: Paint) -> i32 = "EndPaint";
+    fn stock(id: i32) -> u64 = "GetStockObject";
+    fn brush_color(dc: u64, color: u32) -> u32 = "SetDCBrushColor";
+    fn fill(dc: u64, area: Rect, brush: u64) -> i32 = "FillRect";
+    @c_symbol("lyne_window_proc")
+    fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc";
+    fn dpi_aware(context: i64) -> i32 = "SetProcessDpiAwarenessContext";
+    fn system_dpi() -> u32 = "GetDpiForSystem";
+    fn cursor(instance: u64, id: u64) -> u64 = "LoadCursorW";
+    fn register(class: Class) -> u16 = "RegisterClassW";
+    fn create(ex: u32, class: u64, title: u64, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExW";
+    fn show(hwnd: u64, how: i32) -> i32 = "ShowWindow";
+    fn attribute(hwnd: u64, id: u32, value: u32, size: u32) -> i32 = "DwmSetWindowAttribute";
+    fn client(hwnd: u64, mut r: Rect) -> i32 = "GetClientRect";
+    fn next(mut m: Msg, hwnd: u64, lo: u32, hi: u32) -> i32 = "GetMessageW";
+    fn translate(m: Msg) -> i32 = "TranslateMessage";
+    fn dispatch(m: Msg) -> i64 = "DispatchMessageW";
+    fn fallback(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    fn quit(code: i32) = "PostQuitMessage";
+    fn dc(hwnd: u64) -> u64 = "GetDC";
+    fn release(hwnd: u64, dc: u64) -> i32 = "ReleaseDC";
+    fn slot(hwnd: u64, at: i32) -> u64 = "GetWindowLongPtrW";
+    fn set_slot(hwnd: u64, at: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn memory_dc(like: u64) -> u64 = "CreateCompatibleDC";
+    fn bitmap(dc: u64, info: Bitmap, usage: u32, bits: u64, section: u64, offset: u32) -> u64 = "CreateDIBSection";
+    fn select(dc: u64, object: u64) -> u64 = "SelectObject";
+    fn delete(object: u64) -> i32 = "DeleteObject";
+    fn copy(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, sx: i32, sy: i32, how: u32) -> i32 = "BitBlt";
+    fn blit(dc: u64, x: i32, y: i32, w: u32, h: u32, sx: i32, sy: i32, start: u32, lines: u32, @ptr pixels: [u32], info: Bitmap, usage: u32) -> i32 = "SetDIBitsToDevice";
+}

@@ -1,0 +1,69 @@
+namespace ink
+
+priv fn one(s: Seg) -> Vec<u32> {
+    let v = Vec.filled<u32>(400u64, 7u32)
+    band(mut v, 20u64, 0u64, 0u64, 20u64, 0u32, [s], Scene {}, [])
+    v
+}
+
+test "a stroke fills its middle and leaves the far corner alone" {
+    let v = one(Seg { x0: 4.0, y0: 10.0, x1: 16.0, y1: 10.0, r: 2.0, ink: 0xFFFFFFFFu32 })
+    assert v[10u64 * 20u64 + 10u64] == 0xFFFFFFFFu32
+    assert v[0] == 0u32
+}
+
+test "edges are smooth" {
+    let v = one(Seg { x0: 4.0, y0: 4.0, x1: 16.0, y1: 13.0, r: 1.5, ink: 0xFFFFFFFFu32 })
+    let soft = 0u64
+    for i in 0..400u64 { if v[i] != 0u32 && v[i] != 0xFFFFFFFFu32 { soft += 1 } }
+    assert soft > 8u64
+}
+
+test "strokes outside the frame are clipped" {
+    let v = one(Seg { x0: -500.0, y0: -500.0, x1: 900.0, y1: 900.0, r: 3.0, ink: 0xFF0000FFu32 })
+    assert v[10u64 * 20u64 + 10u64] == 0xFF0000FFu32
+    let far = one(Seg { x0: 5000.0, y0: 5000.0, x1: 9000.0, y1: 9000.0, r: 3.0, ink: 0xFF0000FFu32 })
+    for i in 0..400u64 { assert far[i] == 0u32 }
+}
+
+test "bands match a frame drawn in one piece" {
+    let s = Seg { x0: 1.0, y0: 2.0, x1: 18.0, y1: 17.0, r: 2.5, ink: 0xFFABCDEFu32 }
+    let whole = one(s)
+    for b in 0..4u64 {
+        let part = Vec.filled<u32>(100u64, 0u32)
+        band(mut part, 20u64, b * 5u64, 0u64, 20u64, 0u32, [s], Scene {}, [])
+        for i in 0..100u64 { assert part[i] == whole[b * 100u64 + i] }
+    }
+}
+
+test "blended pixels stay opaque" {
+    assert mix(0xFF000000u32, 0xFFFFFFFFu32, 128u32) == 0xFF7F7F7Fu32
+    assert mix(0xFF111113u32, 0xFFEBEBF0u32, 0u32) == 0xFF111113u32
+}
+
+test "a line split into joined pieces has the same smooth edges as one line" {
+    let a = Seg { x0: 3.0, y0: 4.3, x1: 17.0, y1: 4.3, r: 1.2, ink: 0xFFFFFFFFu32 }
+    let parts: Vec<Seg> = []
+    for i in 0..7u64 { parts.push(Seg { x0: 3.0 + i.to_f32() * 2.0, x1: 5.0 + i.to_f32() * 2.0, ..a }) }
+    join(mut parts, 0u64)
+    let split = Vec.filled<u32>(400u64, 0u32)
+    band(mut split, 20u64, 0u64, 0u64, 20u64, 0u32, parts, Scene {}, [])
+    let whole = one(a)
+    for i in 0..400u64 {
+        let p = split[i] & 0xFFu32
+        let q = whole[i] & 0xFFu32
+        assert (if p > q { p - q } else { q - p }) <= 2u32
+    }
+}
+
+test "a sharp corner has no gap" {
+    let parts: Vec<Seg> = [
+        Seg { x0: 4.0, y0: 15.0, x1: 10.0, y1: 5.0, r: 2.0, ink: 0xFFFFFFFFu32 },
+        Seg { x0: 10.0, y0: 5.0, x1: 16.0, y1: 15.0, r: 2.0, ink: 0xFFFFFFFFu32 },
+    ]
+    join(mut parts, 0u64)
+    let v = Vec.filled<u32>(400u64, 0u32)
+    band(mut v, 20u64, 0u64, 0u64, 20u64, 0u32, parts, Scene {}, [])
+    // Around the tip, and just above it.
+    for x in 9..11u64 { for y in 4..6u64 { assert v[y * 20u64 + x] == 0xFFFFFFFFu32 } }
+}

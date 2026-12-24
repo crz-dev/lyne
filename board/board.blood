@@ -1,0 +1,500 @@
+/// The whiteboard: what has been drawn, how it is viewed, and what each input does to it.
+/// Inputs mark the part of the screen they changed; `paint` redraws only that part.
+namespace board
+
+pub const PAPER: u32 = 0xFF121214
+priv const INK: u32 = 0xFFEBEBF0
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Hand, Pen, Rect }
+
+/// A point on the board, or on the screen in pixels.
+@derive(Copy)
+pub struct Pt { x: f32, y: f32 }
+
+/// A drawn line through `pts`, in board units. A rectangle is a line that ends where it began.
+pub struct Shape { pts: Vec<Pt> = [], r: f32 = 1.25, ink: u32 = 0xFFEBEBF0, x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
+
+/// A screen area in pixels; empty while `x1 <= x0`.
+@derive(Copy)
+pub struct Area { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
+
+@derive(Copy, Eq)
+priv enum Drag { None, Pan, Draw }
+
+pub struct Board {
+    shapes: Vec<Shape> = []
+    undone: Vec<Shape> = []
+    tool: Tool = .Pen
+    /// The board point at the window's top left, and the zoom (1 is 100%).
+    cam: Pt = Pt { x: 0.0, y: 0.0 }
+    zoom: f32 = 1.0
+    /// Window size in pixels, and pixels per interface unit on this display.
+    w: f32 = 0.0
+    h: f32 = 0.0
+    k: f32 = 1.0
+    dirty: Area = Area {}
+    /// Words shown on the board. The window fills in their pixels.
+    percent: ink.Label = ink.Label {}
+    hint: ink.Label = ink.Label {}
+    priv drag: Drag = .None
+    priv live: Shape = Shape {}
+    priv from: Pt = Pt { x: 0.0, y: 0.0 }
+    priv last: Pt = Pt { x: 0.0, y: 0.0 }
+    priv bend: Pt = Pt { x: 0.0, y: 0.0 }
+    priv mouse: Pt = Pt { x: 0.0, y: 0.0 }
+    priv hover: u64 = 99
+}
+
+/// An empty board for a display with `k` pixels per interface unit.
+pub fn Board.new(k: f32) -> Board { Board { k } }
+
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+// ---- Interface layout ----
+
+/// Buttons, in order: hand, pen, rectangle, undo, redo, zoom out, zoom level, zoom in.
+priv const BUTTONS: u64 = 8
+
+priv fn toolbar(b: Board) -> Area {
+    let w = 215.0 * b.k
+    let x = ((b.w - w) * 0.5).floor()
+    Area { x0: x, y0: 14.0 * b.k, x1: x + w, y1: 64.0 * b.k }
+}
+
+priv fn zoombar(b: Board) -> Area { Area { x0: 14.0 * b.k, y0: b.h - 54.0 * b.k, x1: 150.0 * b.k, y1: b.h - 14.0 * b.k } }
+
+priv fn button(b: Board, i: u64) -> Area {
+    if i < 5u64 {
+        let t = toolbar(b)
+        let x = t.x0 + (6.0 + i.to_f32() * 38.0 + (if i > 2u64 { 13.0 } else { 0.0 })) * b.k
+        return Area { x0: x, y0: t.y0 + 6.0 * b.k, x1: x + 38.0 * b.k, y1: t.y1 - 6.0 * b.k }
+    }
+    let z = zoombar(b)
+    let x = if i == 5u64 { 5.0 } else if i == 6u64 { 37.0 } else { 99.0 }
+    let w = if i == 6u64 { 62.0 } else { 32.0 }
+    Area { x0: z.x0 + x * b.k, y0: z.y0 + 5.0 * b.k, x1: z.x0 + (x + w) * b.k, y1: z.y1 - 5.0 * b.k }
+}
+
+priv fn inside(a: Area, p: Pt) -> bool { p.x >= a.x0 && p.x < a.x1 && p.y >= a.y0 && p.y < a.y1 }
+
+/// Which button is under `p`; `BUTTONS` for the rest of a bar, 99 for the board.
+priv fn hit(b: Board, p: Pt) -> u64 {
+    for i in 0..BUTTONS { if inside(button(b, i), p) { return i } }
+    if inside(toolbar(b), p) || inside(zoombar(b), p) { BUTTONS } else { 99u64 }
+}
+
+// ---- Coordinates and redraw tracking ----
+
+/// Pixels per board unit.
+priv fn scale(b: Board) -> f32 { b.zoom * b.k }
+
+pub fn Board.to_board(b: Board, p: Pt) -> Pt { Pt { x: b.cam.x + p.x / scale(b), y: b.cam.y + p.y / scale(b) } }
+
+priv fn to_screen(b: Board, p: Pt) -> Pt { Pt { x: (p.x - b.cam.x) * scale(b), y: (p.y - b.cam.y) * scale(b) } }
+
+priv fn touch(mut b: Board, a: Area) {
+    if a.x1 <= a.x0 { return }
+    if b.dirty.x1 <= b.dirty.x0 { b.dirty = a; return }
+    b.dirty = Area { x0: low(b.dirty.x0, a.x0), y0: low(b.dirty.y0, a.y0), x1: high(b.dirty.x1, a.x1), y1: high(b.dirty.y1, a.y1) }
+}
+
+priv fn grown(a: Area, by: f32) -> Area { Area { x0: a.x0 - by, y0: a.y0 - by, x1: a.x1 + by, y1: a.y1 + by } }
+
+pub fn Board.touch_all(mut b: Board) { b.dirty = Area { x0: 0.0, y0: 0.0, x1: b.w, y1: b.h } }
+
+/// Includes the shadow around each bar.
+priv fn touch_bars(mut b: Board) {
+    touch(mut b, grown(toolbar(b), 20.0 * b.k))
+    touch(mut b, grown(zoombar(b), 20.0 * b.k))
+}
+
+/// The screen area `s` covers, with room for its thickness and soft edge.
+priv fn cover(b: Board, s: Shape) -> Area {
+    let p = to_screen(b, Pt { x: s.x0, y: s.y0 })
+    let q = to_screen(b, Pt { x: s.x1, y: s.y1 })
+    grown(Area { x0: p.x, y0: p.y, x1: q.x, y1: q.y }, high(s.r * scale(b), 0.6) + 2.0)
+}
+
+priv fn touch_shape(mut b: Board, s: Shape) { touch(mut b, cover(b, s)) }
+
+priv fn measure(mut s: Shape) {
+    if s.pts.len() == 0u64 { return }
+    let p = s.pts[0]
+    s.x0 = p.x
+    s.x1 = p.x
+    s.y0 = p.y
+    s.y1 = p.y
+    for i in 1..s.pts.len() {
+        let q = s.pts[i]
+        s.x0 = low(s.x0, q.x)
+        s.x1 = high(s.x1, q.x)
+        s.y0 = low(s.y0, q.y)
+        s.y1 = high(s.y1, q.y)
+    }
+}
+
+// ---- Drawing tools ----
+
+priv fn curve(mut out: Vec<Pt>, a: Pt, c: Pt, z: Pt, steps: u64) {
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let u = 1.0 - t
+        out.push(Pt { x: u * u * a.x + 2.0 * u * t * c.x + t * t * z.x, y: u * u * a.y + 2.0 * u * t * c.y + t * t * z.y })
+    }
+}
+
+/// A rectangle with softly rounded corners between two opposite corners.
+pub fn rectangle(a: Pt, z: Pt) -> Shape {
+    let x0 = low(a.x, z.x)
+    let x1 = high(a.x, z.x)
+    let y0 = low(a.y, z.y)
+    let y1 = high(a.y, z.y)
+    let r = low(low(x1 - x0, y1 - y0) * 0.25, 14.0)
+    let pts: Vec<Pt> = [Pt { x: x0 + r, y: y0 }, Pt { x: x1 - r, y: y0 }]
+    curve(mut pts, Pt { x: x1 - r, y: y0 }, Pt { x: x1, y: y0 }, Pt { x: x1, y: y0 + r }, 6u64)
+    pts.push(Pt { x: x1, y: y1 - r })
+    curve(mut pts, Pt { x: x1, y: y1 - r }, Pt { x: x1, y: y1 }, Pt { x: x1 - r, y: y1 }, 6u64)
+    pts.push(Pt { x: x0 + r, y: y1 })
+    curve(mut pts, Pt { x: x0 + r, y: y1 }, Pt { x: x0, y: y1 }, Pt { x: x0, y: y1 - r }, 6u64)
+    pts.push(Pt { x: x0, y: y0 + r })
+    curve(mut pts, Pt { x: x0, y: y0 + r }, Pt { x: x0, y: y0 }, Pt { x: x0 + r, y: y0 }, 6u64)
+    let s = Shape { pts, ink: INK }
+    measure(mut s)
+    s
+}
+
+priv fn begin(mut b: Board, p: Pt) {
+    let at = b.to_board(p)
+    // The first stroke replaces the welcome hint.
+    if b.shapes.len() == 0u64 { b.touch_all() }
+    b.drag = .Draw
+    b.from = at
+    b.last = at
+    b.bend = at
+    b.live = Shape { pts: [at], ink: INK, x0: at.x, y0: at.y, x1: at.x, y1: at.y }
+    let area = cover(b, b.live)
+    touch(mut b, area)
+}
+
+priv fn extend(mut b: Board, p: Pt) {
+    let at = b.to_board(p)
+    if b.tool == .Rect {
+        let was = cover(b, b.live)
+        b.live = rectangle(b.from, at)
+        let now = cover(b, b.live)
+        touch(mut b, was)
+        touch(mut b, now)
+        b.last = at
+        return
+    }
+    let gap = high((at.x - b.last.x).abs(), (at.y - b.last.y).abs()) * scale(b)
+    if gap < 0.5 { return }
+    // Smooth the line by curving between the midpoints of the raw mouse positions.
+    let to = Pt { x: (b.last.x + at.x) * 0.5, y: (b.last.y + at.y) * 0.5 }
+    let steps = low(1.0 + gap / 4.0, 16.0).to_u64()
+    let bend = b.bend
+    let last = b.last
+    curve(mut b.live.pts, bend, last, to, steps)
+    let part = Shape { pts: [bend, last, at], r: b.live.r }
+    measure(mut part)
+    b.live.x0 = low(b.live.x0, part.x0)
+    b.live.y0 = low(b.live.y0, part.y0)
+    b.live.x1 = high(b.live.x1, part.x1)
+    b.live.y1 = high(b.live.y1, part.y1)
+    let area = cover(b, part)
+    touch(mut b, area)
+    b.bend = to
+    b.last = at
+}
+
+priv fn finish(mut b: Board) {
+    b.drag = .None
+    let s = std.mem.replace(mut b.live, Shape {})
+    if b.tool == .Rect {
+        let area = cover(b, s)
+        touch(mut b, area)
+        // Ignore an accidental click.
+        if high(s.x1 - s.x0, s.y1 - s.y0) * scale(b) < 3.0 {
+            if b.shapes.len() == 0u64 { b.touch_all() }
+            return
+        }
+    } else {
+        s.pts.push(b.last)
+    }
+    b.shapes.push(s)
+    b.undone.clear()
+    touch_bars(mut b)
+}
+
+priv fn cancel(mut b: Board) {
+    if b.drag == .Draw {
+        b.live = Shape {}
+        b.touch_all()
+    }
+    b.drag = .None
+}
+
+pub fn Board.undo(mut b: Board) {
+    if b.drag == .Draw { cancel(mut b); return }
+    if b.shapes.len() == 0u64 { return }
+    let s = b.shapes.pop() ?? Shape {}
+    let area = cover(b, s)
+    touch(mut b, area)
+    b.undone.push(s)
+    touch_bars(mut b)
+    if b.shapes.len() == 0u64 { b.touch_all() }
+}
+
+pub fn Board.redo(mut b: Board) {
+    if b.drag == .Draw || b.undone.len() == 0u64 { return }
+    let s = b.undone.pop() ?? Shape {}
+    let area = cover(b, s)
+    touch(mut b, area)
+    b.shapes.push(s)
+    touch_bars(mut b)
+    if b.shapes.len() == 1u64 { b.touch_all() }
+}
+
+// ---- View ----
+
+/// Changes the zoom while keeping the board point under `p` still.
+pub fn Board.zoom_at(mut b: Board, p: Pt, to: f32) {
+    if b.drag == .Draw { return }
+    let still = b.to_board(p)
+    b.zoom = high(0.1, low(20.0, to))
+    b.cam = Pt { x: still.x - p.x / scale(b), y: still.y - p.y / scale(b) }
+    b.touch_all()
+}
+
+pub fn Board.pan(mut b: Board, dx: f32, dy: f32) {
+    if b.drag == .Draw { return }
+    b.cam = Pt { x: b.cam.x - dx / scale(b), y: b.cam.y - dy / scale(b) }
+    b.touch_all()
+}
+
+pub fn Board.percent_now(b: Board) -> u64 { (b.zoom * 100.0 + 0.5).to_u64() }
+
+pub fn Board.resize(mut b: Board, w: f32, h: f32) {
+    b.w = w
+    b.h = h
+    b.touch_all()
+}
+
+// ---- Input ----
+
+priv fn choose(mut b: Board, t: Tool) {
+    if b.drag == .Draw { return }
+    b.tool = t
+    touch_bars(mut b)
+}
+
+priv fn press(mut b: Board, i: u64) {
+    let middle = Pt { x: (b.w * 0.5).floor(), y: (b.h * 0.5).floor() }
+    let zoom = b.zoom
+    match i {
+        0 => choose(mut b, .Hand)
+        1 => choose(mut b, .Pen)
+        2 => choose(mut b, .Rect)
+        3 => b.undo()
+        4 => b.redo()
+        5 => b.zoom_at(middle, zoom / 1.2)
+        6 => b.zoom_at(middle, 1.0)
+        7 => b.zoom_at(middle, zoom * 1.2)
+        _ => {}
+    }
+}
+
+/// A mouse button went down. `grab` pans whatever the tool: middle button, or Space held.
+pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
+    b.mouse = p
+    if b.drag != .None { return }
+    let i = hit(b, p)
+    if i <= BUTTONS { press(mut b, i); return }
+    if grab || b.tool == .Hand { b.drag = .Pan } else { begin(mut b, p) }
+}
+
+pub fn Board.moved(mut b: Board, p: Pt) {
+    let was = b.mouse
+    b.mouse = p
+    match b.drag {
+        .Pan => b.pan(p.x - was.x, p.y - was.y)
+        .Draw => extend(mut b, p)
+        .None => {
+            let i = hit(b, p)
+            if i != b.hover {
+                b.hover = i
+                touch_bars(mut b)
+            }
+        }
+    }
+}
+
+pub fn Board.up(mut b: Board) { if b.drag == .Draw { finish(mut b) } else { b.drag = .None } }
+
+pub fn Board.left(mut b: Board) {
+    if b.hover != 99u64 {
+        b.hover = 99u64
+        touch_bars(mut b)
+    }
+}
+
+pub fn Board.busy(b: Board) -> bool { b.drag != .None }
+
+/// Scrolls by `delta` (120 is one notch of a wheel).
+pub fn Board.wheel(mut b: Board, p: Pt, delta: f32, sideways: bool, zooming: bool) {
+    if zooming {
+        let by = 1.0 + delta.abs() / 120.0 * 0.12
+        let zoom = b.zoom
+        b.zoom_at(p, if delta > 0.0 { zoom * by } else { zoom / by })
+    } else if sideways {
+        b.pan(delta * 0.6 * b.k, 0.0)
+    } else {
+        b.pan(0.0, delta * 0.6 * b.k)
+    }
+}
+
+/// `code` is a Windows virtual key; letters and digits match their upper-case ASCII.
+pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
+    if ctrl {
+        match code {
+            0x5A => if shift { b.redo() } else { b.undo() }
+            0x59 => b.redo()
+            0x30 => press(mut b, 6u64)
+            0xBB => press(mut b, 7u64)
+            0xBD => press(mut b, 5u64)
+            _ => {}
+        }
+        return
+    }
+    match code {
+        0x31 => choose(mut b, .Hand)
+        0x48 => choose(mut b, .Hand)
+        0x32 => choose(mut b, .Pen)
+        0x50 => choose(mut b, .Pen)
+        0x33 => choose(mut b, .Rect)
+        0x52 => choose(mut b, .Rect)
+        0x1B => cancel(mut b)
+        _ => {}
+    }
+}
+
+/// The pointer to show at the last mouse position: 0 arrow, 1 crosshair, 2 hand.
+pub fn Board.pointer(b: Board, space: bool) -> u64 {
+    if b.drag == .Pan { return 2u64 }
+    if b.drag == .Draw { return 1u64 }
+    let i = hit(b, b.mouse)
+    if i < BUTTONS { return 2u64 }
+    if i == BUTTONS { return 0u64 }
+    if space || b.tool == .Hand { 2u64 } else { 1u64 }
+}
+
+// ---- Painting ----
+
+priv fn add_shape(b: Board, s: Shape, a: Area, tail: bool, mut out: Vec<ink.Seg>) {
+    let c = cover(b, s)
+    if c.x1 < a.x0 || c.x0 > a.x1 || c.y1 < a.y0 || c.y0 > a.y1 || s.pts.len() == 0u64 { return }
+    let r = high(s.r * scale(b), 0.6)
+    let reach = r + 2.0
+    let p = to_screen(b, s.pts[0])
+    let start = out.len()
+    let n = s.pts.len() + (if tail { 1u64 } else { 0u64 })
+    for i in 1..n {
+        let q = to_screen(b, if i < s.pts.len() { s.pts[i] } else { b.last })
+        // Points that land on the same pixel spot add nothing, except for a lone dot.
+        if n > 2u64 && i + 1u64 < n && (q.x - p.x).abs() + (q.y - p.y).abs() < 0.25 { continue }
+        let off_x = high(p.x, q.x) + reach < a.x0 || low(p.x, q.x) - reach > a.x1
+        let off_y = high(p.y, q.y) + reach < a.y0 || low(p.y, q.y) - reach > a.y1
+        if !off_x && !off_y { out.push(ink.Seg { x0: p.x, y0: p.y, x1: q.x, y1: q.y, r, ink: s.ink }) }
+        p = q
+    }
+    ink.join(mut out, start)
+}
+
+/// Adds lines through `xy` pairs, drawn on a 20-unit grid centred in button `i`.
+priv fn icon(b: Board, i: u64, xy: [f32], color: u32, mut out: Vec<ink.Seg>) {
+    let a = button(b, i)
+    let k = b.k
+    let x = (a.x0 + a.x1) * 0.5 - 10.0 * k
+    let y = (a.y0 + a.y1) * 0.5 - 10.0 * k
+    let start = out.len()
+    let n = 0u64
+    while n + 3u64 < xy.len() {
+        out.push(ink.Seg { x0: x + xy[n] * k, y0: y + xy[n + 1] * k, x1: x + xy[n + 2] * k, y1: y + xy[n + 3] * k, r: 0.8 * k, ink: color })
+        n += 2u64
+    }
+    ink.join(mut out, start)
+}
+
+priv fn add_bar(b: Board, a: Area, mut out: Vec<ink.Panel>) {
+    let k = b.k
+    out.push(ink.Panel { x0: a.x0, y0: a.y0 + 4.0 * k, x1: a.x1, y1: a.y1 + 4.0 * k, radius: 14.0 * k, soft: 26.0 * k, alpha: 0.55, ink: 0xFF000000u32 })
+    out.push(ink.Panel { x0: a.x0, y0: a.y0, x1: a.x1, y1: a.y1, radius: 13.0 * k, ink: 0xFF33333Au32 })
+    out.push(ink.Panel { x0: a.x0 + k, y0: a.y0 + k, x1: a.x1 - k, y1: a.y1 - k, radius: 12.0 * k, ink: 0xFF1E1E22u32 })
+}
+
+priv fn add_interface(b: Board, mut scene: ink.Scene) {
+    let t = toolbar(b)
+    add_bar(b, t, mut scene.panels)
+    add_bar(b, zoombar(b), mut scene.panels)
+    let active = match b.tool { .Hand => 0u64, .Pen => 1u64, .Rect => 2u64 }
+    for i in 0..BUTTONS {
+        let a = button(b, i)
+        let fill = if i == active { 0xFF3B4080u32 } else if i == b.hover { 0xFF2C2C32u32 } else { 0u32 }
+        if fill != 0u32 { scene.panels.push(ink.Panel { x0: a.x0 + b.k, y0: a.y0, x1: a.x1 - b.k, y1: a.y1, radius: 8.0 * b.k, ink: fill }) }
+    }
+    let split = button(b, 3u64).x0 - 6.5 * b.k
+    scene.panels.push(ink.Panel { x0: split, y0: t.y0 + 14.0 * b.k, x1: split + b.k, y1: t.y1 - 14.0 * b.k, radius: 0.0, ink: 0xFF3A3A42u32 })
+    let plain = 0xFFC9C9D2u32
+    let lit = 0xFFDDE1FFu32
+    let faint = 0xFF56565Fu32
+    let hand = if active == 0u64 { lit } else { plain }
+    icon(b, 0u64, [10.0, 2.5, 10.0, 17.5], hand, mut scene.over)
+    icon(b, 0u64, [2.5, 10.0, 17.5, 10.0], hand, mut scene.over)
+    icon(b, 0u64, [7.5, 5.0, 10.0, 2.5, 12.5, 5.0], hand, mut scene.over)
+    icon(b, 0u64, [7.5, 15.0, 10.0, 17.5, 12.5, 15.0], hand, mut scene.over)
+    icon(b, 0u64, [5.0, 7.5, 2.5, 10.0, 5.0, 12.5], hand, mut scene.over)
+    icon(b, 0u64, [15.0, 7.5, 17.5, 10.0, 15.0, 12.5], hand, mut scene.over)
+    let pen = if active == 1u64 { lit } else { plain }
+    icon(b, 1u64, [3.0, 17.0, 4.0, 12.8, 13.6, 3.2, 16.8, 6.4, 7.2, 16.0, 3.0, 17.0], pen, mut scene.over)
+    icon(b, 1u64, [11.3, 5.5, 14.5, 8.7], pen, mut scene.over)
+    let rect = if active == 2u64 { lit } else { plain }
+    icon(b, 2u64, [4.8, 4.0, 15.2, 4.0, 16.4, 4.5, 17.0, 5.8, 17.0, 14.2, 16.4, 15.5, 15.2, 16.0, 4.8, 16.0, 3.6, 15.5, 3.0, 14.2, 3.0, 5.8, 3.6, 4.5, 4.8, 4.0], rect, mut scene.over)
+    let undo = if b.shapes.len() > 0u64 { plain } else { faint }
+    icon(b, 3u64, [6.5, 4.0, 3.0, 7.5, 6.5, 11.0], undo, mut scene.over)
+    icon(b, 3u64, [3.0, 7.5, 12.5, 7.5, 14.6, 8.1, 16.2, 9.7, 16.8, 11.8, 16.2, 13.9, 14.6, 15.5, 12.5, 16.0, 8.5, 16.0], undo, mut scene.over)
+    let redo = if b.undone.len() > 0u64 { plain } else { faint }
+    icon(b, 4u64, [13.5, 4.0, 17.0, 7.5, 13.5, 11.0], redo, mut scene.over)
+    icon(b, 4u64, [17.0, 7.5, 7.5, 7.5, 5.4, 8.1, 3.8, 9.7, 3.2, 11.8, 3.8, 13.9, 5.4, 15.5, 7.5, 16.0, 11.5, 16.0], redo, mut scene.over)
+    icon(b, 5u64, [5.5, 10.0, 14.5, 10.0], plain, mut scene.over)
+    icon(b, 7u64, [5.5, 10.0, 14.5, 10.0], plain, mut scene.over)
+    icon(b, 7u64, [10.0, 5.5, 10.0, 14.5], plain, mut scene.over)
+}
+
+priv fn edge(v: f32, limit: f32) -> u64 { high(0.0, low(v, limit)).to_u64() }
+
+/// Redraws whatever changed since the last call into `pixels` and says which block that was.
+pub fn Board.paint(mut b: Board, mut pixels: Vec<u32>) -> Option<ink.Block> needs { std.tasks.Tasks } {
+    let d = b.dirty
+    b.dirty = Area {}
+    let at = ink.Block { x0: edge(d.x0.floor(), b.w), y0: edge(d.y0.floor(), b.h), x1: edge(d.x1.ceil(), b.w), y1: edge(d.y1.ceil(), b.h) }
+    if at.x0 >= at.x1 || at.y0 >= at.y1 { return .None }
+    let a = Area { x0: at.x0.to_f32(), y0: at.y0.to_f32(), x1: at.x1.to_f32(), y1: at.y1.to_f32() }
+    let scene = ink.Scene {}
+    for i in 0..b.shapes.len() { add_shape(b, b.shapes[i], a, false, mut scene.under) }
+    if b.drag == .Draw { add_shape(b, b.live, a, b.tool != .Rect, mut scene.under) }
+    add_interface(b, mut scene)
+    let level = button(b, 6u64)
+    b.percent.x = ((level.x0 + level.x1 - b.percent.w.to_f32()) * 0.5).floor()
+    b.percent.y = ((level.y0 + level.y1 - b.percent.h.to_f32()) * 0.5).floor()
+    b.hint.x = ((b.w - b.hint.w.to_f32()) * 0.5).floor()
+    b.hint.y = ((b.h - b.hint.h.to_f32()) * 0.5).floor()
+    let labels: Vec<ink.Label> = [std.mem.replace(mut b.percent, ink.Label {})]
+    let welcome = b.shapes.len() == 0u64 && b.drag != .Draw
+    if welcome { labels.push(std.mem.replace(mut b.hint, ink.Label {})) }
+    ink.paint(mut pixels, b.w.to_u64(), at, PAPER, scene, labels)
+    if welcome { b.hint = labels.pop() ?? ink.Label {} }
+    b.percent = labels.pop() ?? ink.Label {}
+    .Some(at)
+}

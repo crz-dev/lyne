@@ -1,0 +1,246 @@
+/// lyne: a whiteboard that opens instantly.
+namespace lyne
+
+/// Per-window storage: the bitmap holding the finished picture, and its size.
+priv const PICTURE: i32 = 0
+priv const WIDTH: i32 = 8
+priv const HEIGHT: i32 = 16
+
+/// Copies the finished picture to the window.
+priv fn show_picture(hwnd: u64, dc: u64) needs { lyne.win.Sys } {
+    let w = lyne.win.Sys.slot(hwnd, WIDTH).to_i32()
+    let h = lyne.win.Sys.slot(hwnd, HEIGHT).to_i32()
+    let _ = lyne.win.Sys.copy(dc, 0i32, 0i32, w, h, lyne.win.Sys.slot(hwnd, PICTURE), 0i32, 0i32, 0x00CC0020u32)
+}
+
+/// Windows can call this at any moment, including while `main`'s loop is blocked by an edge
+/// being dragged, so it only relies on what is stored with the window.
+@c_fn("lyne_window_proc")
+pub fn window_proc(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 {
+    provide { lyne.win.Sys } {
+        if kind == 0x0002u32 {
+            lyne.win.Sys.quit(0i32)
+            return 0i64
+        }
+        // The picture covers the window, so erasing first would only flicker.
+        if kind == 0x0014u32 { return 1i64 }
+        if kind == 0x000Fu32 {
+            let p = lyne.win.Paint {}
+            let dc = lyne.win.Sys.begin_paint(hwnd, mut p)
+            let past_right = p.area.right > lyne.win.Sys.slot(hwnd, WIDTH).to_i32()
+            let past_bottom = p.area.bottom > lyne.win.Sys.slot(hwnd, HEIGHT).to_i32()
+            if past_right || past_bottom {
+                // Mid-drag: show blank paper beyond the picture until `main` redraws it.
+                let _ = lyne.win.Sys.brush_color(dc, 0x141212u32)
+                let _ = lyne.win.Sys.fill(dc, p.area, lyne.win.Sys.stock(18i32))
+            }
+            show_picture(hwnd, dc)
+            let _ = lyne.win.Sys.end_paint(hwnd, p)
+            return 0i64
+        }
+        lyne.win.Sys.fallback(hwnd, kind, w, l)
+    }
+}
+
+/// A NUL-terminated UTF-16 copy that Windows can keep for the life of the program.
+priv fn wide(s: str) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let at = lyne.win.Sys.alloc(0x40u32, (s.len() + 1u64) * 2u64)
+    let p = std.ffi.MutPtr.from_raw<u16>(at)
+    for i in 0..s.len() { p.write_at(i, s.byte(i).to_u16()) }
+    at
+}
+
+/// Makes the window's picture `w` by `h`, dropping the old one.
+priv fn resize_picture(hwnd: u64, w: i32, h: i32) -> bool needs { lyne.win.Sys } {
+    let picture = lyne.win.Sys.slot(hwnd, PICTURE)
+    let bitmap = lyne.win.Sys.bitmap(picture, lyne.win.Bitmap { width: w, height: -h }, 0u32, 0u64, 0u64, 0u32)
+    if bitmap == 0u64 { return false }
+    let _ = lyne.win.Sys.delete(lyne.win.Sys.select(picture, bitmap))
+    let _ = lyne.win.Sys.set_slot(hwnd, WIDTH, w.to_u64())
+    let _ = lyne.win.Sys.set_slot(hwnd, HEIGHT, h.to_u64())
+    true
+}
+
+/// Sends one redrawn block to the window's picture, then to the screen.
+priv fn present(hwnd: u64, pixels: Vec<u32>, w: u64, at: ink.Block) needs { lyne.win.Sys } {
+    let picture = lyne.win.Sys.slot(hwnd, PICTURE)
+    let x = at.x0.to_i32()
+    let y = at.y0.to_i32()
+    let bw = (at.x1 - at.x0).to_i32()
+    let bh = (at.y1 - at.y0).to_i32()
+    let rows: [u32] = pixels[at.y0 * w..at.y1 * w]
+    let _ = lyne.win.Sys.blit(picture, x, y, bw.to_u32(), bh.to_u32(), x, 0i32, 0u32, bh.to_u32(), rows, lyne.win.Bitmap { width: w.to_i32(), height: -bh }, 0u32)
+    let dc = lyne.win.Sys.dc(hwnd)
+    let _ = lyne.win.Sys.copy(dc, x, y, bw, bh, picture, x, y, 0x00CC0020u32)
+    let _ = lyne.win.Sys.release(hwnd, dc)
+}
+
+/// Brings the board, the picture and the screen up to date.
+priv fn refresh(hwnd: u64, mut b: board.Board, mut pixels: Vec<u32>) needs { lyne.win.Sys, std.tasks.Tasks } {
+    let r = lyne.win.Rect {}
+    let _ = lyne.win.Sys.client(hwnd, mut r)
+    // A minimised window has no size: keep the last picture.
+    if r.right <= 0i32 || r.bottom <= 0i32 { return }
+    let w = r.right.to_u64()
+    let h = r.bottom.to_u64()
+    if w != lyne.win.Sys.slot(hwnd, WIDTH) || h != lyne.win.Sys.slot(hwnd, HEIGHT) {
+        if !resize_picture(hwnd, r.right, r.bottom) { return }
+        pixels = Vec.filled<u32>(w * h, board.PAPER)
+        b.resize(w.to_f32(), h.to_f32())
+    }
+    let .Some(at) = b.paint(mut pixels) else { return }
+    present(hwnd, pixels, w, at)
+    // Full redraws (panning, zooming) keep pace with the display instead of racing ahead of it.
+    if at.x1 - at.x0 == w && at.y1 - at.y0 == h && b.busy() { let _ = lyne.win.Sys.flush() }
+}
+
+/// Renders a line of text to coverage: drawn four times too big, then averaged down, which is
+/// smoother than what Windows gives at small sizes. Slow the first time, when Windows loads the font.
+priv fn words(s: str, size: f32, weight: i32, color: u32, face: u64) -> ink.Label needs { lyne.win.Sys } {
+    let units: Vec<u16> = []
+    for i in 0..s.len() { units.push(s.byte(i).to_u16()) }
+    let n = units.len().to_i32()
+    let dc = lyne.win.Sys.memory_dc(0u64)
+    let font = lyne.win.Sys.font(-(size * 4.0).to_i32(), 0i32, 0i32, 0i32, weight, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 4u32, 0u32, face)
+    let old_font = lyne.win.Sys.select(dc, font)
+    let e = lyne.win.Spot {}
+    let _ = lyne.win.Sys.text_size(dc, units, n, mut e)
+    let info = lyne.win.Bitmap { width: e.x, height: -e.y }
+    let bitmap = lyne.win.Sys.bitmap(dc, info, 0u32, 0u64, 0u64, 0u32)
+    let old_bitmap = lyne.win.Sys.select(dc, bitmap)
+    let _ = lyne.win.Sys.text_color(dc, 0xFFFFFFu32)
+    let _ = lyne.win.Sys.text_back(dc, 0u32)
+    let _ = lyne.win.Sys.text_out(dc, 0i32, 0i32, units, n)
+    let _ = lyne.win.Sys.select(dc, old_bitmap)
+    let w = e.x.to_u64()
+    let h = e.y.to_u64()
+    let raw = Vec.filled<u32>(w * h, 0u32)
+    let _ = lyne.win.Sys.read(dc, bitmap, 0u32, h.to_u32(), mut raw, mut info, 0u32)
+    let small_w = w / 4u64
+    let small_h = h / 4u64
+    let mask: Vec<u8> = Vec.with_capacity<u8>(small_w * small_h)
+    for y in 0..small_h {
+        for x in 0..small_w {
+            let sum = 0u32
+            for j in 0..4u64 { for i in 0..4u64 { sum += (raw[(y * 4u64 + j) * w + x * 4u64 + i] >> 8u32) & 0xFFu32 } }
+            mask.push((sum / 16u32).to_u8())
+        }
+    }
+    let _ = lyne.win.Sys.select(dc, old_font)
+    let _ = lyne.win.Sys.delete(bitmap)
+    let _ = lyne.win.Sys.delete(font)
+    let _ = lyne.win.Sys.delete_dc(dc)
+    ink.Label { w: small_w, h: small_h, mask, ink: color }
+}
+
+/// The signed 16-bit halves Windows packs mouse positions into.
+priv fn half(l: i64, high: bool) -> i32 {
+    let v = (if high { l >> 16i64 } else { l }) & 0xFFFFi64
+    (if v >= 32768i64 { v - 65536i64 } else { v }).to_i32()
+}
+
+priv fn point(l: i64) -> board.Pt { board.Pt { x: half(l, false).to_f32(), y: half(l, true).to_f32() } }
+
+priv fn held(code: i32) -> bool needs { lyne.win.Sys } { lyne.win.Sys.key(code) < 0i16 }
+
+priv fn release(mut b: board.Board) needs { lyne.win.Sys } {
+    if b.busy() { let _ = lyne.win.Sys.uncapture() }
+    b.up()
+}
+
+/// Applies one message to the board. Returns whether it was input.
+priv fn input(hwnd: u64, mut b: board.Board, m: lyne.win.Msg) -> bool needs { lyne.win.Sys } {
+    match m.kind {
+        0x0200 => {
+            // The button may have come up while another window had the mouse.
+            if b.busy() && (m.w & 0x11u64) == 0u64 { release(mut b) }
+            b.moved(point(m.l))
+            let t = lyne.win.Track { hwnd }
+            let _ = lyne.win.Sys.track(mut t)
+        }
+        0x0201 => {
+            b.down(point(m.l), held(0x20i32))
+            if b.busy() { let _ = lyne.win.Sys.capture(hwnd) }
+        }
+        0x0207 => {
+            b.down(point(m.l), true)
+            if b.busy() { let _ = lyne.win.Sys.capture(hwnd) }
+        }
+        0x0202 => release(mut b)
+        0x0208 => release(mut b)
+        0x02A3 => b.left()
+        0x020A => {
+            let at = lyne.win.Spot { x: half(m.l, false), y: half(m.l, true) }
+            let _ = lyne.win.Sys.to_client(hwnd, mut at)
+            let delta = half((m.w & 0xFFFFFFFFu64).to_i64(), true).to_f32()
+            b.wheel(board.Pt { x: at.x.to_f32(), y: at.y.to_f32() }, delta, (m.w & 4u64) != 0u64, (m.w & 8u64) != 0u64)
+        }
+        0x020E => b.wheel(board.Pt { x: 0.0, y: 0.0 }, -half((m.w & 0xFFFFFFFFu64).to_i64(), true).to_f32(), true, false)
+        0x0100 => b.key(m.w, held(0x11i32), held(0x10i32))
+        0x0101 => {}
+        _ => { return false }
+    }
+    true
+}
+
+priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+    let _ = lyne.win.Sys.dpi_aware(-4i64)
+    let k = lyne.win.Sys.system_dpi().to_f32() / 96.0
+    let instance = lyne.win.Sys.module(0u64)
+    let name = wide("lyne")
+    let cursors = [lyne.win.Sys.cursor(0u64, 32512u64), lyne.win.Sys.cursor(0u64, 32515u64), lyne.win.Sys.cursor(0u64, 32649u64)]
+    let atom = lyne.win.Sys.register(lyne.win.Class {
+        style: 0u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 24i32, instance
+        icon: 0u64, cursor: cursors[0], brush: 0u64, menu: 0u64, name
+    })
+    if atom == 0u16 { return 2u8 }
+    let anywhere = -2147483648i32
+    let hwnd = lyne.win.Sys.create(0u32, name, name, 0x00CF0000u32, anywhere, anywhere, (1200.0 * k).to_i32(), (780.0 * k).to_i32(), 0u64, 0u64, instance, 0u64)
+    if hwnd == 0u64 { return 2u8 }
+    // Skip the fade-in animation, and match the title bar to the dark canvas.
+    let _ = lyne.win.Sys.attribute(hwnd, 3u32, 1u32, 4u32)
+    let _ = lyne.win.Sys.attribute(hwnd, 20u32, 1u32, 4u32)
+    let _ = lyne.win.Sys.set_slot(hwnd, PICTURE, lyne.win.Sys.memory_dc(0u64))
+    let b = board.Board.new(k)
+    let pixels: Vec<u32> = []
+    // Draw first, then show: the window's very first frame is the finished one.
+    refresh(hwnd, mut b, mut pixels)
+    let _ = lyne.win.Sys.show(hwnd, 5i32)
+    // Text waits until the window is up, because loading a font takes longer than everything above.
+    let face = wide("Segoe UI")
+    b.hint = words("Draw anything.  Hold Space and drag to move, Ctrl + scroll to zoom.", 15.0 * k, 400i32, 0xFF6C6C78u32, face)
+    let shown = 0u64
+    let pointer = 0u64
+    b.touch_all()
+    let m = lyne.win.Msg {}
+    loop {
+        if b.percent_now() != shown {
+            shown = b.percent_now()
+            b.percent = words("${shown}%", 13.0 * k, 600i32, 0xFFC9C9D2u32, face)
+            b.touch_all()
+        }
+        refresh(hwnd, mut b, mut pixels)
+        if lyne.win.Sys.next(mut m, 0u64, 0u32, 0u32) <= 0i32 { break }
+        // Apply everything that is waiting, then draw once.
+        let more = true
+        while more {
+            if m.kind == 0x0012u32 { return 0u8 }
+            if !input(hwnd, mut b, m) {
+                let _ = lyne.win.Sys.translate(m)
+                let _ = lyne.win.Sys.dispatch(m)
+            }
+            more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+        }
+        let want = b.pointer(held(0x20i32))
+        if want != pointer {
+            pointer = want
+            let _ = lyne.win.Sys.set_class(hwnd, -12i32, cursors[want])
+            let _ = lyne.win.Sys.set_cursor(cursors[want])
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { lyne.win.Sys, std.Unsafe, std.tasks.PoolTasks } { run() }
+}
