@@ -11,6 +11,7 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 > Early experiment: one window, showing one board at a time.
 
 - **Ink that keeps up.** The line always ends exactly under the pen, and takes about 0.13 ms to redraw per movement with 1,000 shapes on the board. Pen pressure sets the width; with a mouse, speed does.
+- **Draw and hold.** Sketch a rough circle, box, diamond, triangle, line, curve or arrow with the pen, keep still for half a second, and it becomes a proper one. Keep holding and drag to size it. One undo brings your own line back.
 - **Shapes with character.** Rectangles, ellipses, diamonds, triangles, hexagons, stars, clouds, cylinders and speech bubbles, each drawn as one confident pen line. Or choose clean or dashed.
 - **Arrows that stick** to shapes and follow them around, and bend by their middle.
 - **Turn anything** by the round handle above it. Right angles catch gently, labels turn along and arrows stay attached.
@@ -23,6 +24,8 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 - **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Double-click the file to open it again. Copied shapes can be pasted into another board.
 - **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as a sharp PNG.
 - **Light and dark.**
+
+![Above, rough shapes drawn with the pen; below, the same ones after holding still](docs/hold.png)
 
 ![A photo with a handwritten note, and three boxes being lined up with equal distances](docs/photo.png)
 
@@ -65,9 +68,10 @@ pwsh tools/autosave-test.ps1   # checks saving in real windows, in a temporary f
 pwsh tools/boards-test.ps1     # names, opens and switches boards through the real Windows dialogs
 pwsh tools/export-test.ps1     # saves pictures through the real Windows dialog, in a temporary folder
 pwsh tools/photos-test.ps1     # adds pictures and opens Excalidraw files in real windows
+pwsh tools/hold-test.ps1       # draws rough shapes and holds still, at the pace of a hand
 pwsh tools/paste-test.ps1      # pastes pictures, in a window station with a clipboard of its own
 pwsh tools/imports.ps1   # checks that lyne.exe only needs what comes with Windows
-pwsh tools/release.ps1 0.1.0   # packs lyne.exe and its installer into a zip
+pwsh tools/release.ps1 0.2.0   # packs lyne.exe and its installer into a zip
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
@@ -102,6 +106,7 @@ A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%
 
 ## Known limits
 
+- Draw and hold knows triangles with two even sides, and leaves shapes under about 40 pixels alone, as those are mostly handwriting.
 - Undo starts afresh when you switch boards.
 - If another program changes a board's file while it is open in lyne, lyne's version replaces it.
 - Full redraws at 3440x1440 take about 3 ms with 1,000 shapes on screen, and about 19 ms with 10,000.

@@ -1,0 +1,206 @@
+namespace board
+
+/// Draws through `corners` as a hand would with a mouse: whole pixels, a slow drift of `shake`
+/// pixels off the line, a point about every 4 pixels.
+priv fn by_hand(mut b: Board, corners: Vec<Pt>, shake: f32, seed: u32) {
+    let v = traced(corners, false)
+    b.down(v[0], false)
+    let s: f32 = 0.0
+    for i in 1..v.len() {
+        s += apart(v[i - 1u64], v[i])
+        b.now += 5.0
+        b.moved(at(std.f32.round(v[i].x + shake * noise(seed, s / 45.0)), std.f32.round(v[i].y + shake * noise(seed + 9u32, s / 45.0))))
+    }
+}
+
+priv fn hold_still(mut b: Board) {
+    for i in 0..12u64 {
+        b.now += 50.0
+        b.moved(at(b.mouse.x + (if i % 2u64 == 0u64 { 1.0 } else { -1.0 }), b.mouse.y))
+        b.rested(b.now)
+    }
+}
+
+priv fn turned_all(v: [Pt], c: Pt, turn: f32) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    for i in 0..v.len() { out.push(turned(v[i], c, turn)) }
+    out
+}
+
+/// An ellipse begun at `from` turns, going round by `over` more or less than once.
+priv fn oval(c: Pt, rx: f32, ry: f32, from: f32, over: f32) -> Vec<Pt> {
+    let v: Vec<Pt> = []
+    arc(mut v, c, rx, ry, from, from + 1.0 + over)
+    v
+}
+
+priv fn guess(v: Vec<Pt>, shake: f32, seed: u32) -> Shape {
+    let b = fresh()
+    by_hand(mut b, v, shake, seed)
+    hold_still(mut b)
+    b.up()
+    b.shapes[0].clone()
+}
+
+test "rough shapes become what they were meant to be" {
+    let c = at(400.0, 320.0)
+    for seed in 1..13u32 {
+        for size in [40.0f32, 90.0f32, 200.0f32] {
+            let shake = size * 0.045
+            let from = seed.to_f32() * 0.13
+            let round = guess(oval(c, size, size, from, 0.04), shake, seed)
+            assert round.kind == .Ellipse && near(round.z.x - round.a.x, round.z.y - round.a.y)
+            assert apart(between(round.a, round.z, 0.5), c) < size * 0.15 && (round.z.x - round.a.x - size * 2.0).abs() < size * 0.3
+            let long = guess(oval(c, size * 1.6, size * 0.8, from, -0.05), shake, seed)
+            assert long.kind == .Ellipse && long.turn == 0.0
+            // Boxes begun at each corner, some stopping short and some overshooting.
+            let box = [at(c.x - size * 1.4, c.y - size), at(c.x + size * 1.4, c.y - size), at(c.x + size * 1.4, c.y + size), at(c.x - size * 1.4, c.y + size)]
+            let v: Vec<Pt> = []
+            for i in 0..4u64 { v.push(box[(i + seed.to_u64()) % 4u64]) }
+            v.push(between(v[3], v[0], if seed % 2u32 == 0u32 { 0.9 } else { 1.08 }))
+            let r = guess(v, shake, seed)
+            assert r.kind == .Rect && r.turn == 0.0 && (r.z.x - r.a.x - size * 2.8).abs() < size * 0.35
+            let slanted = guess(turned_all([box[0], box[1], box[2], box[3], box[0]], c, 0.5), shake, seed)
+            assert slanted.kind == .Rect && (slanted.turn - 0.5).abs() < 0.09
+            let d = guess([at(c.x, c.y - size), at(c.x + size * 1.3, c.y), at(c.x, c.y + size), at(c.x - size * 1.3, c.y), at(c.x, c.y - size)], shake, seed)
+            assert d.kind == .Diamond && d.turn == 0.0
+            let t = guess([at(c.x, c.y - size), at(c.x + size * 1.2, c.y + size), at(c.x - size * 1.2, c.y + size), at(c.x, c.y - size)], shake, seed)
+            assert t.kind == .Triangle && t.turn == 0.0
+            let l = guess([at(100.0, 300.0), at(100.0 + size * 2.0, 303.0)], shake * 0.5, seed)
+            assert l.kind == .Line && l.bow == 0.0 && l.a.y == l.z.y
+        }
+    }
+}
+
+test "curves and arrows" {
+    for seed in 1..13u32 {
+        let v: Vec<Pt> = [at(200.0, 300.0)]
+        bend(mut v, at(200.0, 300.0), at(350.0, 180.0), at(500.0, 300.0), 30u64)
+        let c = guess(v, 3.0, seed)
+        assert c.kind == .Line && (c.bow + 0.2).abs() < 0.04
+        // One stroke: along, back for a barb, to the tip again, and the other barb.
+        let a = guess([at(200.0, 300.0), at(500.0, 330.0), at(462.0, 303.0), at(501.0, 331.0), at(458.0, 352.0)], 3.0, seed)
+        assert a.kind == .Arrow && apart(a.z, at(500.0, 330.0)) < 12.0
+        // Or with a closed head.
+        let h = guess([at(500.0, 100.0), at(300.0, 300.0), at(309.0, 262.0), at(338.0, 291.0), at(301.0, 301.0)], 2.0, seed)
+        assert h.kind == .Arrow && apart(h.z, at(300.0, 300.0)) < 12.0
+    }
+}
+
+test "handwriting and doodles are left alone" {
+    let spiral: Vec<Pt> = []
+    let eight: Vec<Pt> = []
+    let wave: Vec<Pt> = []
+    for i in 0..=160u64 {
+        let t = i.to_f32() / 160.0 * 6.2831853
+        spiral.push(at(400.0 + std.f32.cos(t * 3.0) * t * 25.0, 300.0 + std.f32.sin(t * 3.0) * t * 25.0))
+        eight.push(at(400.0 + std.f32.sin(t) * 150.0, 300.0 + std.f32.sin(t * 2.0) * 90.0))
+        wave.push(at(200.0 + t * 50.0, 300.0 + std.f32.sin(t * 2.0) * 40.0))
+    }
+    let zigzag = [at(100.0, 300.0), at(150.0, 200.0), at(200.0, 300.0), at(250.0, 200.0), at(300.0, 300.0)].to_vec()
+    let hook = [at(100.0, 300.0), at(150.0, 380.0), at(300.0, 150.0)].to_vec()
+    let corner = [at(100.0, 100.0), at(100.0, 300.0), at(400.0, 300.0)].to_vec()
+    let letter = oval(at(300.0, 300.0), 11.0, 13.0, 0.0, 0.0)
+    for v in [spiral, eight, wave, zigzag, hook, corner, letter] {
+        assert guess(v.clone(), 1.0, 5u32).kind == .Pen
+    }
+}
+
+test "only a pen at rest tidies, and moving on starts the wait again" {
+    let b = fresh()
+    by_hand(mut b, oval(at(400.0, 300.0), 90.0, 90.0, 0.0, 0.0), 1.0, 3u32)
+    assert b.resting()
+    b.rested(b.now + 300.0)
+    assert b.live.kind == .Pen
+    b.now += 400.0
+    b.moved(at(b.mouse.x + 8.0, b.mouse.y))
+    b.rested(b.now + 300.0)
+    assert b.live.kind == .Pen
+    b.rested(b.now + 500.0)
+    assert b.live.kind == .Ellipse && !b.resting()
+    b.up()
+    // The pen stays in hand, for the next shape.
+    assert b.tool == Tool.Draw { kind: Kind.Pen } && !b.shapes[0].on && b.shapes.len() == 1u64
+    // Marker strokes stay as they are.
+    choose(mut b, Tool.Draw { kind: Kind.Marker })
+    by_hand(mut b, [at(100.0, 100.0), at(300.0, 100.0)].to_vec(), 0.0, 3u32)
+    assert !b.resting()
+    b.rested(b.now + 900.0)
+    b.up()
+    assert b.shapes[1].kind == .Marker
+}
+
+test "one undo brings back the pen's own line, another takes it away" {
+    let b = fresh()
+    by_hand(mut b, oval(at(400.0, 300.0), 90.0, 60.0, 0.0, 0.0), 2.0, 3u32)
+    hold_still(mut b)
+    b.up()
+    assert b.shapes.len() == 1u64 && b.shapes[0].kind == .Ellipse
+    let tidy = drawn(b)
+    b.undo()
+    assert b.shapes.len() == 1u64 && b.shapes[0].kind == .Pen && b.shapes[0].pts.len() > 50u64
+    b.undo()
+    assert b.shapes.len() == 0u64
+    b.redo()
+    b.redo()
+    assert drawn(b) == tidy
+    // Escape gives up on all of it.
+    by_hand(mut b, oval(at(400.0, 300.0), 90.0, 60.0, 0.0, 0.0), 2.0, 3u32)
+    hold_still(mut b)
+    b.key(0x1Bu64, false, false)
+    b.up()
+    assert drawn(b) == tidy
+    by_hand(mut b, [at(100.0, 100.0), at(200.0, 190.0)].to_vec(), 0.0, 3u32)
+    b.up()
+    assert b.shapes.len() == 2u64 && b.shapes[1].kind == .Pen
+}
+
+test "dragging on sizes the shape, and it is always drawn right" {
+    provide { std.tasks.PoolTasks } {
+        for zoom in [1.0f32, 1.7f32] {
+            let b = fresh()
+            let px = Vec.filled<u32>(640000u64, 0u32)
+            b.zoom_at(at(400.0, 300.0), zoom)
+            assert stale(mut b, mut px) == 0u64
+            by_hand(mut b, oval(at(400.0, 300.0), 90.0, 90.0, 0.0, 0.0), 2.0, 3u32)
+            assert stale(mut b, mut px) == 0u64
+            hold_still(mut b)
+            assert b.live.kind == .Ellipse && stale(mut b, mut px) == 0u64
+            let was = b.live.z.x - b.live.a.x
+            // A shaky release changes nothing.
+            b.moved(at(b.held.x + 4.0, b.held.y))
+            assert near(b.live.z.x - b.live.a.x, was)
+            for i in 1..9u64 {
+                b.moved(at(b.held.x + i.to_f32() * 11.0, b.held.y))
+                assert stale(mut b, mut px) == 0u64
+            }
+            assert b.live.z.x - b.live.a.x > was * 1.5
+            for i in 1..9u64 {
+                b.moved(at(b.held.x - i.to_f32() * 8.0, b.held.y))
+                assert stale(mut b, mut px) == 0u64
+            }
+            b.up()
+            assert b.shapes[0].z.x - b.shapes[0].a.x < was * 0.6 && stale(mut b, mut px) == 0u64
+            b.undo()
+            assert stale(mut b, mut px) == 0u64
+        }
+    }
+}
+
+test "a tidied arrow sticks to the shapes it joins" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(100.0, 250.0), at(200.0, 350.0))
+        draw(mut b, .Rect, at(600.0, 250.0), at(700.0, 350.0))
+        use_tool(mut b, .Pen)
+        assert stale(mut b, mut px) == 0u64
+        by_hand(mut b, [at(195.0, 300.0), at(610.0, 305.0), at(560.0, 270.0), at(611.0, 304.0), at(562.0, 340.0)].to_vec(), 2.0, 3u32)
+        hold_still(mut b)
+        assert stale(mut b, mut px) == 0u64
+        b.up()
+        assert stale(mut b, mut px) == 0u64
+        let a = b.shapes[2]
+        assert a.kind == .Arrow && a.from.id == b.shapes[0].id && a.to.id == b.shapes[1].id && a.a.x > 200.0 && a.z.x < 600.0
+    }
+}

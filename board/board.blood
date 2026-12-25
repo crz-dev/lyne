@@ -73,6 +73,16 @@ pub struct Board {
     priv ironed: Vec<Pt> = []
     priv speed: f32 = 0.0
     priv clock: f64 = 0.0
+    /// Where the pen last came to rest, since when, and whether that has been looked into.
+    priv rest_at: Pt = Pt {}
+    priv rest_since: f64 = 0.0
+    priv judged: bool = false
+    /// Once `live` is a tidied shape: the pen's own line, the shape as first recognised, and the
+    /// pixel the pen was held at.
+    priv tidied: bool = false
+    priv rough: Shape = Shape {}
+    priv tidy: Shape = Shape {}
+    priv held: Pt = Pt {}
 
     /// The shape whose text is being edited (0 for none), and the selected characters.
     priv editing: u32 = 0
@@ -312,6 +322,10 @@ priv fn begin(mut b: Board, kind: Kind, at: Pt) {
     if b.shapes.len() == 0u64 { b.touch_all() }
     b.drag = .Draw
     b.target = 0u32
+    b.tidied = false
+    b.rest_at = b.mouse
+    b.rest_since = b.now
+    b.judged = false
     let id = new_id(mut b)
     let seed = id.wrapping_mul(7919u32) ^ (b.edits & 0xFFFFu64).to_u32()
     b.live = Shape { id, kind, style: b.style, seed, a: at, z: at }
@@ -339,7 +353,12 @@ priv fn squared(a: Pt, z: Pt) -> Pt {
 }
 
 priv fn extend(mut b: Board, at: Pt) {
+    if b.tidied {
+        adjust(mut b, b.mouse)
+        return
+    }
     if b.live.kind.inked() {
+        stir(mut b, b.mouse)
         let was = wet(b)
         ink_to(mut b, at)
         b.live.path.clear()
@@ -379,7 +398,7 @@ priv fn finish(mut b: Board) {
     touch_target(mut b)
     b.target = 0u32
     let s = std.mem.replace(mut b.live, Shape {})
-    let stay = s.kind.inked()
+    let stay = s.kind.inked() || b.tidied
     // Ignore an accidental click. A dot from a pen is on purpose.
     if !stay && high((s.z.x - s.a.x).abs(), (s.z.y - s.a.y).abs()) * scale(b) < 4.0 * b.k {
         let area = cover(b, s)
@@ -391,8 +410,10 @@ priv fn finish(mut b: Board) {
     let area = cover(b, s)
     touch(mut b, area)
     let at = b.shapes.len()
-    record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
-    b.shapes.push(s)
+    if b.tidied { finish_tidied(mut b, s) } else {
+        record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
+        b.shapes.push(s)
+    }
     if !stay {
         b.shapes[at].on = true
         b.tool = .Select
@@ -722,7 +743,11 @@ pub fn Board.up(mut b: Board) {
 /// Gives up on the current drag, putting everything back.
 priv fn cancel(mut b: Board) {
     match b.drag {
-        .Draw => b.live = Shape {}
+        .Draw => {
+            b.live = Shape {}
+            b.rough = Shape {}
+            b.tidied = false
+        }
         .Lasso => {}
         .Erase => for i in 0..b.shapes.len() { b.shapes[i].fading = false }
         _ => put_back(mut b)

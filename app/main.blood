@@ -544,6 +544,8 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let kept = b.edits
     let kept_place = place
     let waiting = false
+    // Whether the timer that notices a resting pen is running.
+    let watching = false
     // Something went wrong with the last save.
     let failing = false
     name_window(hwnd, home, false)
@@ -579,7 +581,9 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
                 break
             }
             if m.kind == 0x0113u32 {
-                if m.w == 2u64 {
+                if m.w == 3u64 {
+                    b.rested(m.time.to_f64())
+                } else if m.w == 2u64 {
                     let _ = lyne.win.Sys.stop_timer(hwnd, 2u64)
                     session.resting = 0u64
                     b.show_tip()
@@ -620,6 +624,11 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             }
         }
         read_photos(mut b)
+        // Notice when the pen comes to rest at the end of a stroke.
+        if running && b.resting() != watching {
+            watching = !watching
+            if watching { let _ = lyne.win.Sys.timer(hwnd, 3u64, 60u32, 0u64) } else { let _ = lyne.win.Sys.stop_timer(hwnd, 3u64) }
+        }
         // Explain a button once the mouse has rested on it.
         if running && b.tip_due() != (session.resting != 0u64) {
             if session.resting == 0u64 {

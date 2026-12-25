@@ -71,7 +71,7 @@ priv fn button_name(b: Board, id: u64) -> str {
     match id {
         1 => "Select   V", 2 => "Move around   H", 3 => "Rectangle   R", 4 => "Ellipse   O"
         5 => "Diamond   D", 6 => "More shapes   S", 7 => "Arrow   A", 8 => "Line   L"
-        9 => "Pen   P", 10 => "Marker   M", 11 => "Text   T", 13 => "Add a picture   I", 12 => "Eraser   E"
+        9 => "Pen   P   (hold still to tidy a shape)", 10 => "Marker   M", 11 => "Text   T", 13 => "Add a picture   I", 12 => "Eraser   E"
         21 => "Triangle", 22 => "Hexagon", 23 => "Star", 24 => "Cloud", 25 => "Cylinder", 26 => "Speech bubble"
         31 => "Undo   Ctrl Z", 32 => "Redo   Ctrl Y", 33 => "Zoom out   Ctrl -", 34 => "Back to 100%   Ctrl 0", 35 => "Zoom in   Ctrl +"
         36 => "Dots   G", 37 => if b.light { "Dark" } else { "Light" }

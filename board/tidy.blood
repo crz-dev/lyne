@@ -1,0 +1,346 @@
+/// Draw and hold: a rough shape drawn with the pen turns into a proper one once the pen rests.
+namespace board
+
+/// How long the pen has to rest, in milliseconds.
+priv const REST: f64 = 480.0
+
+/// Whether the pen may be coming to rest, so `rested` should be called now and then.
+pub fn Board.resting(b: Board) -> bool { b.drag == .Draw && b.live.kind == .Pen && !b.judged }
+
+/// Notes that the pen is at the pixel `p`. A hand never holds it perfectly still.
+priv fn stir(mut b: Board, p: Pt) {
+    if apart(p, b.rest_at) <= 3.5 * b.k { return }
+    b.rest_at = p
+    b.rest_since = b.now
+    b.judged = false
+}
+
+/// Tidies the stroke if by `now` the pen has rested long enough and it looks like a shape.
+pub fn Board.rested(mut b: Board, now: f64) {
+    if !b.resting() || now - b.rest_since < REST { return }
+    // Look only once at each resting place.
+    b.judged = true
+    let found = Shape {}
+    if recognised(b.live.pts, 40.0 / b.zoom) is .Some(s) { found = s.clone() } else { return }
+    let was = cover(b, b.live)
+    touch(mut b, was)
+    let line = if b.style.line == 1u32 { 1u32 } else { 0u32 }
+    let fresh = Shape { id: b.live.id, seed: b.live.seed, kind: found.kind, style: Style { line, ..b.live.style }, a: found.a, z: found.z, turn: found.turn, bow: found.bow }
+    b.rough = std.mem.replace(mut b.live, fresh)
+    b.tidy = found.clone()
+    b.tidied = true
+    b.held = b.mouse
+    if found.kind == .Arrow { b.live.from = bind_at(b, found.a, 0u32) }
+    adjust(mut b, b.mouse)
+}
+
+/// Fits the tidied shape to the pen, now at the pixel `p`: it moves the end of a line, and sizes
+/// anything else about its middle.
+priv fn adjust(mut b: Board, p: Pt) {
+    let was = cover(b, b.live)
+    touch(mut b, was)
+    // Letting go always shakes the pen a little.
+    let gone = apart(p, b.held)
+    let part = high(gone - 7.0 * b.k, 0.0) / high(gone, 0.01)
+    let to = b.to_board(between(b.held, p, part))
+    let from = b.to_board(b.held)
+    if b.live.kind.straight() {
+        let z = Pt { x: b.tidy.z.x + to.x - from.x, y: b.tidy.z.y + to.y - from.y }
+        if b.shift { z = squared(b.tidy.a, z) }
+        b.live.a = b.tidy.a
+        b.live.z = z
+        if b.live.kind == .Arrow {
+            b.from = b.tidy.a
+            aim(mut b, z)
+        }
+    } else {
+        let c = between(b.tidy.a, b.tidy.z, 0.5)
+        let size = limit(apart(to, c) / high(apart(from, c), 0.01), 0.1, 20.0)
+        b.live.a = between(c, b.tidy.a, size)
+        b.live.z = between(c, b.tidy.z, size)
+    }
+    build(mut b.live, b.glyphs)
+    let now = cover(b, b.live)
+    touch(mut b, now)
+}
+
+/// Keeps the tidied shape. The pen's own line is a step of its own, so one undo brings it back.
+priv fn finish_tidied(mut b: Board, move s: Shape) {
+    let rough = std.mem.replace(mut b.rough, Shape {})
+    b.tidied = false
+    build(mut rough, b.glyphs)
+    let at = b.shapes.len()
+    record(mut b, [Change { at, was: .None, now: .Some(rough.clone()) }].to_vec())
+    record(mut b, [Change { at, was: .Some(rough), now: .Some(s.clone()) }].to_vec())
+    b.shapes.push(s)
+}
+
+// ---- Recognising ----
+
+/// The shape that `v` was meant to be: its kind, corners, turn and bow. `least` is the smallest
+/// size worth tidying; anything below is more likely handwriting.
+priv fn recognised(v: Vec<Pt>, least: f32) -> Option<Shape> {
+    let b = bounds_of(v)
+    let across = apart(Pt { x: b.x0, y: b.y0 }, Pt { x: b.x1, y: b.y1 })
+    if v.len() < 4u64 || across < least { return .None }
+    let even = spread(v, 96u64)
+    if stretch(even) is .Some(bow) { return .Some(line_of(.Line, even[0], even[even.len() - 1u64], bow)) }
+    if arrow_in(even) is .Some(s) { return .Some(s.clone()) }
+    let ring = closed_part(even, across)
+    if ring.len() == 0u64 { return .None }
+    loop_shape(spread(ring, 96u64), least)
+}
+
+/// `n` points spread evenly along `v`.
+priv fn spread(v: Vec<Pt>, n: u64) -> Vec<Pt> {
+    let total: f32 = 0.0
+    for i in 1..v.len() { total += apart(v[i - 1u64], v[i]) }
+    let out: Vec<Pt> = [v[0]]
+    let j = 1u64
+    let walked: f32 = 0.0
+    for i in 1..n {
+        let s = total * i.to_f32() / (n - 1u64).to_f32()
+        while j + 1u64 < v.len() && walked + apart(v[j - 1u64], v[j]) < s {
+            walked += apart(v[j - 1u64], v[j])
+            j += 1u64
+        }
+        let len = apart(v[j - 1u64], v[j])
+        out.push(between(v[j - 1u64], v[j], if len > 0.0 { limit((s - walked) / len, 0.0, 1.0) } else { 0.0 }))
+    }
+    out
+}
+
+/// How far along the line from `a` to `z` point `p` is (0 to 1), and how far beside it, as a share
+/// of its length.
+priv fn beside_line(p: Pt, a: Pt, z: Pt) -> Pt {
+    let dx = z.x - a.x
+    let dy = z.y - a.y
+    let len2 = high(dx * dx + dy * dy, 0.0001)
+    Pt { x: ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, y: ((p.y - a.y) * dx - (p.x - a.x) * dy) / len2 }
+}
+
+/// How much `v` bows if it is a straight or simply curved line, or `.None`.
+priv fn stretch(v: Vec<Pt>) -> Option<f32> {
+    let n = v.len()
+    if n < 3u64 { return .None }
+    let a = v[0]
+    let z = v[n - 1u64]
+    let len = apart(a, z)
+    if len < 1.0 { return .None }
+    let top: f32 = 0.0
+    let sum: f32 = 0.0
+    let total: f32 = 0.0
+    for i in 0..n {
+        if i > 0u64 { total += apart(v[i - 1u64], v[i]) }
+        let q = beside_line(v[i], a, z)
+        let w = 4.0 * q.x * (1.0 - q.x)
+        top += q.y * w
+        sum += w * w
+    }
+    let bow = top / high(sum, 0.001)
+    if bow.abs() > 0.4 || total > len * (1.07 + 2.7 * bow * bow) { return .None }
+    for i in 0..n {
+        let q = beside_line(v[i], a, z)
+        if (q.y - bow * 4.0 * q.x * (1.0 - q.x)).abs() > 0.05 { return .None }
+    }
+    .Some(if bow.abs() < 0.045 { 0.0 } else { bow })
+}
+
+/// A straight one nearly level or upright becomes exactly so.
+priv fn line_of(kind: Kind, a: Pt, z: Pt, bow: f32) -> Shape {
+    let end = z
+    if bow == 0.0 {
+        if (z.y - a.y).abs() < 0.06 * (z.x - a.x).abs() { end = Pt { x: z.x, y: a.y } }
+        if (z.x - a.x).abs() < 0.06 * (z.y - a.y).abs() { end = Pt { x: a.x, y: z.y } }
+    }
+    Shape { kind, a, z: end, bow }
+}
+
+/// An arrow drawn in one go: a line, then its head with a barb on each side of the tip.
+priv fn arrow_in(v: Vec<Pt>) -> Option<Shape> {
+    let n = v.len()
+    let most: f32 = 0.0
+    for i in 0..n { most = high(most, apart(v[0], v[i])) }
+    let tip = 0u64
+    while tip + 1u64 < n && (apart(v[0], v[tip]) < most * 0.9 || apart(v[0], v[tip + 1u64]) > apart(v[0], v[tip])) { tip += 1u64 }
+    if tip < n / 3u64 || tip + 5u64 > n { return .None }
+    let shaft: Vec<Pt> = []
+    for i in 0..=tip { shaft.push(v[i]) }
+    let .Some(bow) = stretch(shaft) else { return .None }
+    // The head points the way the line arrives.
+    let z = v[tip]
+    let back = v[tip - std.num.max(tip / 5u64, 1u64)]
+    let share = apart(back, z) / high(apart(v[0], z), 0.01)
+    let left: f32 = 0.0
+    let right: f32 = 0.0
+    for i in tip..n {
+        let q = beside_line(v[i], back, z)
+        let along = (q.x - 1.0) * share
+        let side = q.y * share
+        if along < -0.55 || along > 0.09 || side.abs() > 0.45 { return .None }
+        left = low(left, side)
+        right = high(right, side)
+    }
+    if left > -0.04 || right < 0.04 { return .None }
+    .Some(line_of(.Arrow, v[0], z, bow))
+}
+
+/// The part of `v` that goes round once, without ends that overshoot; empty if it never closes.
+priv fn closed_part(v: Vec<Pt>, across: f32) -> Vec<Pt> {
+    let n = v.len()
+    let best: f32 = 1.0e9
+    let from = 0u64
+    let to = 0u64
+    for i in 0..n / 6u64 {
+        for j in n - n / 5u64..n {
+            // Cutting off more has to be worth it.
+            let d = apart(v[i], v[j]) / across + 0.002 * (i + n - 1u64 - j).to_f32()
+            if d < best {
+                best = d
+                from = i
+                to = j
+            }
+        }
+    }
+    let out: Vec<Pt> = []
+    if apart(v[from], v[to]) > across * 0.2 { return out }
+    for i in from..=to { out.push(v[i]) }
+    out.push(v[from])
+    out
+}
+
+/// A shape laid over a loop: its middle, half its width and height, its turn, and how far the loop
+/// strays from it, as a share of its size.
+@derive(Copy)
+priv struct Fit { c: Pt = Pt {}, w: f32 = 0.0, h: f32 = 0.0, turn: f32 = 0.0, miss: f32 = 1.0 }
+
+priv const QUARTER: f32 = 1.5707963
+
+priv fn loop_shape(v: Vec<Pt>, least: f32) -> Option<Shape> {
+    let kind = Kind.Pen
+    let fit = Fit {}
+    let score: f32 = 0.052
+    for k in [Kind.Ellipse, Kind.Rect, Kind.Diamond, Kind.Triangle] {
+        let f = best_fit(v, k)
+        let s = f.miss + (if f.turn == 0.0 { 0.0 } else { 0.005 })
+        if s < score {
+            score = s
+            kind = k
+            fit = f
+        }
+    }
+    let small = low(fit.w, fit.h)
+    let big = high(fit.w, fit.h)
+    if kind == .Pen || small < big * 0.12 || small * 2.0 < least * 0.2 { return .None }
+    // Nearly round means round, and nearly square means square.
+    if kind != .Triangle && small > big * (if kind == .Ellipse { 0.87 } else { 0.92 }) {
+        fit.w = (small + big) * 0.5
+        fit.h = fit.w
+        if kind == .Ellipse { fit.turn = 0.0 }
+    }
+    .Some(Shape { kind, a: Pt { x: fit.c.x - fit.w, y: fit.c.y - fit.h }, z: Pt { x: fit.c.x + fit.w, y: fit.c.y + fit.h }, turn: fit.turn })
+}
+
+/// Tries `kind` at every angle.
+priv fn best_fit(v: Vec<Pt>, kind: Kind) -> Fit {
+    let step = QUARTER / 18.0
+    let best = Fit {}
+    let upright = Fit {}
+    for i in 0..(if kind == .Triangle { 72u64 } else { 18u64 }) {
+        let f = fit_at(v, kind, i.to_f32() * step)
+        if doubt(f, kind) < doubt(best, kind) { best = f }
+        if i % 18u64 == 0u64 && doubt(f, kind) < doubt(upright, kind) { upright = f }
+    }
+    let about = best.turn
+    for j in 0..=8u64 {
+        let f = fit_at(v, kind, about + (j.to_f32() - 4.0) * step / 5.0)
+        if f.miss < best.miss { best = f }
+    }
+    if doubt(upright, kind) < doubt(best, kind) + (if kind == .Triangle { 0.016 } else { 0.006 }) { best = upright }
+    let q = std.f32.round(best.turn / QUARTER)
+    if (best.turn - q * QUARTER).abs() < 0.14 { best.turn = q * QUARTER }
+    if kind != .Triangle {
+        // The same box, turned as little as possible.
+        best.turn -= q * QUARTER
+        if (q.abs() % 2.0) > 0.5 {
+            let w = best.w
+            best.w = best.h
+            best.h = w
+        }
+    }
+    best.turn = wrapped(best.turn)
+    if best.turn.abs() < 0.001 { best.turn = 0.0 }
+    best
+}
+
+/// Turned by a third, an even triangle looks much the same. Of those, the smallest turn keeps a
+/// label most readable.
+priv fn doubt(f: Fit, kind: Kind) -> f32 { f.miss + (if kind == .Triangle { 0.014 * wrapped(f.turn).abs() } else { 0.0 }) }
+
+priv fn fit_at(v: Vec<Pt>, kind: Kind, turn: f32) -> Fit {
+    let p: Vec<Pt> = Vec.with_capacity<Pt>(v.len())
+    for i in 0..v.len() { p.push(turned(v[i], Pt {}, -turn)) }
+    let b = bounds_of(p)
+    let c = middle(b)
+    let w = high((b.x1 - b.x0) * 0.5, 0.01)
+    let h = high((b.y1 - b.y0) * 0.5, 0.01)
+    // The furthest points are where the hand slipped most: size it by the average instead.
+    if kind == .Rect {
+        let sx: f32 = 0.0
+        let nx: f32 = 0.0
+        let sy: f32 = 0.0
+        let ny: f32 = 0.0
+        for i in 0..p.len() {
+            let x = (p[i].x - c.x).abs()
+            let y = (p[i].y - c.y).abs()
+            if w - x < h - y {
+                if y < h * 0.7 { sx += x; nx += 1.0 }
+            } else if x < w * 0.7 { sy += y; ny += 1.0 }
+        }
+        if nx > 0.0 { w = high(sx / nx, w * 0.85) }
+        if ny > 0.0 { h = high(sy / ny, h * 0.85) }
+    } else if kind != .Triangle {
+        let sum: f32 = 0.0
+        for i in 0..p.len() { sum += reach_of(kind, (p[i].x - c.x) / w, (p[i].y - c.y) / h) }
+        let by = limit(sum / p.len().to_f32(), 0.85, 1.05)
+        w = w * by
+        h = h * by
+    }
+    let size = w + h
+    let miss: f32 = 0.0
+    let worst: f32 = 0.0
+    let sides = sides_of(kind, c, w, h)
+    for i in 0..p.len() {
+        let d: f32 = 1.0e9
+        if kind == .Ellipse {
+            let far = high(reach_of(kind, (p[i].x - c.x) / w, (p[i].y - c.y) / h), 0.01)
+            d = (1.0 - 1.0 / far).abs() * apart(p[i], c)
+        }
+        for j in 0..sides.len() { d = low(d, off_side(p[i], sides[j], sides[(j + 1u64) % sides.len()])) }
+        miss += d
+        worst = high(worst, d)
+    }
+    miss = miss / p.len().to_f32() / size
+    // Every corner has to be there, and nothing may stick out.
+    for j in 0..sides.len() {
+        let d: f32 = 1.0e9
+        for i in 0..p.len() { d = low(d, apart(p[i], sides[j])) }
+        if d > size * 0.15 { miss += 1.0 }
+    }
+    if worst > size * 0.15 { miss += 1.0 }
+    Fit { c: turned(c, Pt {}, turn), w, h, turn, miss }
+}
+
+/// 1 on the outline of an ellipse or diamond that is 2 wide and tall, less inside it.
+priv fn reach_of(kind: Kind, x: f32, y: f32) -> f32 { if kind == .Diamond { x.abs() + y.abs() } else { (x * x + y * y).sqrt() } }
+
+priv fn sides_of(kind: Kind, c: Pt, w: f32, h: f32) -> Vec<Pt> {
+    match kind {
+        .Rect => [Pt { x: c.x - w, y: c.y - h }, Pt { x: c.x + w, y: c.y - h }, Pt { x: c.x + w, y: c.y + h }, Pt { x: c.x - w, y: c.y + h }].to_vec()
+        .Diamond => [Pt { x: c.x, y: c.y - h }, Pt { x: c.x + w, y: c.y }, Pt { x: c.x, y: c.y + h }, Pt { x: c.x - w, y: c.y }].to_vec()
+        .Triangle => [Pt { x: c.x, y: c.y - h }, Pt { x: c.x + w, y: c.y + h }, Pt { x: c.x - w, y: c.y + h }].to_vec()
+        _ => []
+    }
+}
+
+priv fn off_side(p: Pt, a: Pt, z: Pt) -> f32 { apart(p, between(a, z, limit(beside_line(p, a, z).x, 0.0, 1.0))) }
