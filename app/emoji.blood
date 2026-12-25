@@ -1,0 +1,142 @@
+/// Emoji and other characters beyond the first 65,536, which Windows' older text calls can't look
+/// up by themselves. The font's own tables say which outlines make up each emoji, and in which
+/// colours; the board draws those like any other letter, so emoji are as sharp at any zoom.
+namespace lyne
+
+/// Parts of the emoji font's tables, read the first time an emoji is needed.
+priv struct Palette { cmap: Vec<u8> = [], bases: Vec<u8> = [], layers: u32 = 0, colours: Vec<u8> = [] }
+
+/// Numbers in font tables have their biggest part first.
+priv fn big16(v: Vec<u8>, at: u64) -> u32 { if at + 2u64 > v.len() { 0u32 } else { (v[at].to_u32() << 8u32) | v[at + 1u64].to_u32() } }
+priv fn big32(v: Vec<u8>, at: u64) -> u32 { (big16(v, at) << 16u32) | big16(v, at + 2u64) }
+
+/// `size` bytes of a font's table from `offset` on, or nothing if they aren't there.
+priv fn table(dc: u64, name: str, offset: u32, size: u32) -> Vec<u8> needs { lyne.win.Sys } {
+    let tag = std.bytes.load_u32_le(std.bytes.of_str(name), 0u64)
+    let out = Vec.filled<u8>(size.to_u64(), 0u8)
+    if size == 0u32 || lyne.win.Sys.font_data(dc, tag, offset, mut out, size) != size { return [] }
+    out
+}
+
+/// The part of a font's character table that covers every character (format 12), or nothing.
+priv fn full_cmap(dc: u64) -> Vec<u8> needs { lyne.win.Sys } {
+    let head = table(dc, "cmap", 0u32, 4u32)
+    let n = big16(head, 2u64)
+    let list = table(dc, "cmap", 4u32, n * 8u32)
+    for i in 0..list.len() / 8u64 {
+        let platform = big16(list, i * 8u64)
+        let kind = big16(list, i * 8u64 + 2u64)
+        if !((platform == 3u32 && kind == 10u32) || (platform == 0u32 && kind >= 4u32 && kind != 5u32)) { continue }
+        let at = big32(list, i * 8u64 + 4u64)
+        let start = table(dc, "cmap", at, 16u32)
+        let size = big32(start, 4u64)
+        if big16(start, 0u64) == 12u32 && size > 16u32 && size < 4000000u32 { return table(dc, "cmap", at, size) }
+    }
+    []
+}
+
+/// The number of the outline for `c`, or 0.
+priv fn outline_of(cmap: Vec<u8>, c: u32) -> u32 {
+    if cmap.len() < 28u64 { return 0u32 }
+    let lo = 0u64
+    let hi = std.num.min(big32(cmap, 12u64).to_u64(), (cmap.len() - 16u64) / 12u64)
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        let at = 16u64 + mid * 12u64
+        if c < big32(cmap, at) { hi = mid } else if c > big32(cmap, at + 4u64) { lo = mid + 1u64 } else { return big32(cmap, at + 8u64) + c - big32(cmap, at) }
+    }
+    0u32
+}
+
+/// Characters among the older symbols that are shown as emoji.
+priv fn is_emoji(c: u32) -> bool {
+    if c > 0xFFFFu32 { return true }
+    if c >= 0x2600u32 && c < 0x27C0u32 {
+        // Plain signs that belong to the writing around them.
+        return !(c == 0x2605u32 || c == 0x2606u32 || c == 0x2610u32 || c == 0x2612u32 || c == 0x2640u32 || c == 0x2642u32 || (c >= 0x2713u32 && c <= 0x2718u32))
+    }
+    c == 0x231Au32 || c == 0x231Bu32 || (c >= 0x23E9u32 && c <= 0x23F3u32) || c == 0x2B1Bu32 || c == 0x2B1Cu32 || c == 0x2B50u32 || c == 0x2B55u32
+}
+
+/// An emoji with its colours. `.None` if the font has none for `c`.
+priv fn emoji(mut f: Fonts, c: u32) -> Option<board.Glyph> needs { lyne.win.Sys, std.Unsafe } {
+    let dc = font(mut f, 6u64)
+    if f.palette.cmap.len() == 0u64 {
+        let head = table(dc, "COLR", 0u32, 14u32)
+        f.palette.cmap = full_cmap(dc)
+        f.palette.bases = table(dc, "COLR", big32(head, 4u64), big16(head, 2u64) * 6u32)
+        f.palette.layers = big32(head, 8u64)
+        let colours = table(dc, "CPAL", 0u32, 14u32)
+        // Only the first palette: the others are for other backgrounds.
+        f.palette.colours = table(dc, "CPAL", big32(colours, 8u64) + big16(colours, 12u64) * 4u32, big16(colours, 2u64) * 4u32)
+        // Don't look again if there is nothing to find.
+        if f.palette.cmap.len() == 0u64 { f.palette.cmap = [0u8] }
+    }
+    let id = outline_of(f.palette.cmap, c)
+    if id == 0u32 { return .None }
+    let lo = 0u64
+    let hi = f.palette.bases.len() / 6u64
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        if big16(f.palette.bases, mid * 6u64) < id { lo = mid + 1u64 } else { hi = mid }
+    }
+    if lo * 6u64 >= f.palette.bases.len() || big16(f.palette.bases, lo * 6u64) != id { return .None }
+    let first = big16(f.palette.bases, lo * 6u64 + 2u64)
+    let n = big16(f.palette.bases, lo * 6u64 + 4u64)
+    let layers = table(dc, "COLR", f.palette.layers + first * 4u32, n * 4u32)
+    let raw = Vec.filled<u8>(262144u64, 0u8)
+    let out = board.Glyph {}
+    let m = lyne.win.Metrics {}
+    let _ = lyne.win.Sys.glyph(dc, id, 0x182u32, mut m, 262144u32, mut raw, lyne.win.Matrix {})
+    out.wide = m.step_x.to_f32() / EM
+    for i in 0..layers.len() / 4u64 {
+        // By number instead of by character (GGO_GLYPH_INDEX).
+        let size = lyne.win.Sys.glyph(dc, big16(layers, i * 4u64), 0x182u32, mut m, 262144u32, mut raw, lyne.win.Matrix {})
+        if size == 0xFFFFFFFFu32 || size == 0u32 { continue }
+        read_outline(raw[0..size.to_u64()], mut out)
+        let colour = big16(layers, i * 4u64 + 2u64).to_u64() * 4u64
+        // The number 65,535 stands for the colour of the text.
+        let ink = if colour + 4u64 > f.palette.colours.len() { 0u32 } else { std.bytes.load_u32_le(f.palette.colours, colour) }
+        out.coats.push(board.Coat { end: out.ends.len().to_u32(), ink })
+    }
+    if out.coats.len() == 0u64 { return .None }
+    .Some(out)
+}
+
+/// A character beyond the first 65,536 that is no emoji, from whichever font has it.
+priv fn rare(mut f: Fonts, c: u32) -> board.Glyph needs { lyne.win.Sys, std.Unsafe } {
+    let which = 2u64
+    let id = 0u32
+    for i in [2u64, 3u64, 4u64, 5u64] {
+        id = outline_of(full_cmap(font(mut f, i)), c)
+        if id != 0u32 {
+            which = i
+            break
+        }
+    }
+    let raw = Vec.filled<u8>(65536u64, 0u8)
+    let m = lyne.win.Metrics {}
+    // Outline 0 is the empty box that stands for a missing character.
+    let size = lyne.win.Sys.glyph(font(mut f, which), id, 0x182u32, mut m, 65536u32, mut raw, lyne.win.Matrix {})
+    let g = board.Glyph { wide: m.step_x.to_f32() / EM }
+    if size != 0xFFFFFFFFu32 { read_outline(raw[0..size.to_u64()], mut g) }
+    g
+}
+
+/// The two halves of a character beyond the first 65,536, as Windows writes it.
+priv fn halves(c: u32) -> (u16, u16) { ((0xD800u32 + ((c - 0x10000u32) >> 10u32)).to_u16(), (0xDC00u32 + ((c - 0x10000u32) & 0x3FFu32)).to_u16()) }
+
+/// Adds one of Windows' 16-bit units to `out`, joining halves. `lead` keeps a first half until its
+/// second one comes.
+priv fn take_unit(mut out: Vec<u32>, mut lead: u32, c: u32) {
+    if c >= 0xD800u32 && c < 0xDC00u32 {
+        lead = c
+        return
+    }
+    if c >= 0xDC00u32 && c < 0xE000u32 {
+        if lead != 0u32 { out.push(0x10000u32 + ((lead - 0xD800u32) << 10u32) + (c - 0xDC00u32)) }
+    } else {
+        out.push(c)
+    }
+    lead = 0u32
+}

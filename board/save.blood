@@ -1,15 +1,18 @@
 /// The save file. All numbers are 32 bits and little-endian:
 ///
-///   "LYNE", version, tool, look (1 light, 2 dots), style, camera x, camera y, zoom,
+///   "LYNE", version, tool, look (1 light, 2 dots, then the
+///   colour of post-its in the second byte), style, camera x, camera y, zoom,
 ///   window (left, top, right, bottom, maximised), number of glyphs, number of shapes,
 ///   the glyphs, the shapes, number of photos, the photos, then a 64-bit checksum.
 ///
+/// The photo of each shape that shows one is followed by the part of it that is shown.
 /// The glyphs of every character used are saved too, so opening a board never waits for a font.
 namespace board
 
 priv const MAGIC: u32 = 0x454E594C
-/// Version 2 had no turned shapes and version 3 no photos. Both are still read.
-priv const VERSION: u32 = 4
+/// Version 2 had no turned shapes, version 3 no photos, and version 4 no post-its, no colours in
+/// characters, and nothing locked or cropped. All of them are still read.
+priv const VERSION: u32 = 5
 
 /// Where the window was. Empty (`right <= left`) means unknown.
 @derive(Copy, Eq, Show)
@@ -29,7 +32,7 @@ priv fn checksum(bytes: [u8], end: u64) -> u64 {
 }
 
 priv fn tool_number(t: Tool) -> u32 {
-    match t { .Select => 0u32, .Hand => 1u32, .Eraser => 2u32, .Draw { kind } => 16u32 + number(kind).to_u32() }
+    match t { .Select => 0u32, .Hand => 1u32, .Eraser => 2u32, .Laser => 3u32, .Draw { kind } => 16u32 + number(kind).to_u32() }
 }
 
 priv fn put_style(mut out: std.bytes.Bytes, s: Style) { out.push_u32_le(s.color | (s.fill << 8u32) | (s.size << 16u32) | (s.line << 24u32)) }
@@ -43,7 +46,7 @@ pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
     out.push_u32_le(MAGIC)
     out.push_u32_le(VERSION)
     out.push_u32_le(tool_number(b.tool))
-    out.push_u32_le((if b.light { 1u32 } else { 0u32 }) | (if b.dots { 2u32 } else { 0u32 }))
+    out.push_u32_le((if b.light { 1u32 } else { 0u32 }) | (if b.dots { 2u32 } else { 0u32 }) | (b.note_color << 8u32))
     put_style(mut out, b.style)
     for v in [b.cam.x, b.cam.y, b.zoom] { out.push_u32_le(v.to_bits()) }
     for v in [place.left, place.top, place.right, place.bottom] { out.push_u32_le((v.to_i64() & 0xFFFFFFFFi64).to_u32()) }
@@ -67,8 +70,13 @@ pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
             out.push_u32_le(g.wide.to_bits())
             out.push_u32_le(g.pts.len().to_u32())
             out.push_u32_le(g.ends.len().to_u32())
+            out.push_u32_le(g.coats.len().to_u32())
             for j in 0..g.pts.len() { put_pt(mut out, g.pts[j]) }
             for j in 0..g.ends.len() { out.push_u32_le(g.ends[j]) }
+            for j in 0..g.coats.len() {
+                out.push_u32_le(g.coats[j].end)
+                out.push_u32_le(g.coats[j].ink)
+            }
         }
     }
     for i in 0..b.shapes.len() {
@@ -83,6 +91,7 @@ pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
         out.push_u32_le(s.bow.to_bits())
         out.push_u32_le(s.turn.to_bits())
         out.push_u32_le(s.font.to_bits())
+        out.push_u32_le(if s.locked { 1u32 } else { 0u32 })
         for e in [s.from, s.to] {
             out.push_u32_le(e.id)
             out.push_u32_le(e.u.to_bits())
@@ -95,7 +104,10 @@ pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
             out.push_u32_le(s.press[j].to_bits())
         }
         for j in 0..s.text.len() { out.push_u32_le(s.text[j]) }
-        if s.kind == .Image { out.push_u32_le(s.photo) }
+        if s.kind == .Image {
+            out.push_u32_le(s.photo)
+            for v in [s.crop.x0, s.crop.y0, s.crop.x1, s.crop.y1] { out.push_u32_le(v.to_bits()) }
+        }
     }
     // Only the photos that are still on the board, each as the file it came from.
     let shown: Vec<u64> = []
@@ -174,13 +186,14 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
     let r = Reader { at: 8, end }
     let b = Board.new(k)
     b.tool = match next(mut r, bytes) {
-        0 => Tool.Select, 1 => Tool.Hand, 2 => Tool.Eraser
-        n => if n >= 16u32 && n < 30u32 { Tool.Draw { kind: KINDS[(n - 16u32).to_u64()] } } else { Tool.Select }
+        0 => Tool.Select, 1 => Tool.Hand, 2 => Tool.Eraser, 3 => Tool.Laser
+        n => if n >= 16u32 && n < 32u32 && n != 30u32 { Tool.Draw { kind: KINDS[(n - 16u32).to_u64()] } } else { Tool.Select }
     }
     if b.tool is .Draw { kind } && extra_index(kind) != 99u64 { b.extra = kind }
     let look = next(mut r, bytes)
     b.light = (look & 1u32) != 0u32
     b.dots = (look & 2u32) != 0u32
+    if version >= 5u32 { b.note_color = std.num.min((look >> 8u32) & 0xFFu32, 7u32) }
     b.style = next_style(mut r, bytes)
     b.cam = next_pt(mut r, bytes)
     b.zoom = next_f32(mut r, bytes)
@@ -198,11 +211,19 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
         let g = Glyph { wide: next_f32(mut r, bytes) }
         let points = next_count(mut r, bytes, 2u64)
         let ends = next_count(mut r, bytes, 1u64)
+        let coats = if version >= 5u32 { next_count(mut r, bytes, 2u64) } else { 0u64 }
         for _ in 0..points { g.pts.push(next_pt(mut r, bytes)) }
         for _ in 0..ends {
             let e = next(mut r, bytes)
             if e.to_u64() > points { return .None }
             g.ends.push(e)
+        }
+        let last = 0u32
+        for _ in 0..coats {
+            let coat = Coat { end: next(mut r, bytes), ink: next(mut r, bytes) }
+            if coat.end <= last || coat.end.to_u64() > ends { return .None }
+            last = coat.end
+            g.coats.push(coat)
         }
         if r.bad { return .None }
         b.glyphs.insert(code, g)
@@ -210,7 +231,7 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
     for _ in 0..shapes {
         let s = Shape { id: next(mut r, bytes), group: next(mut r, bytes) }
         let kind = next(mut r, bytes).to_u64()
-        if kind >= (if version >= 4u32 { 15u64 } else { 14u64 }) { return .None }
+        if kind >= (if version >= 5u32 { 16u64 } else if version == 4u32 { 15u64 } else { 14u64 }) { return .None }
         s.kind = KINDS[kind]
         s.style = next_style(mut r, bytes)
         s.seed = next(mut r, bytes)
@@ -219,6 +240,7 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
         s.bow = next_f32(mut r, bytes)
         if version >= 3u32 { s.turn = wrapped(next_f32(mut r, bytes)) }
         s.font = next_f32(mut r, bytes)
+        if version >= 5u32 { s.locked = (next(mut r, bytes) & 1u32) != 0u32 }
         s.from = Bind { id: next(mut r, bytes), u: next_f32(mut r, bytes), v: next_f32(mut r, bytes) }
         s.to = Bind { id: next(mut r, bytes), u: next_f32(mut r, bytes), v: next_f32(mut r, bytes) }
         let points = next_count(mut r, bytes, 3u64)
@@ -232,6 +254,10 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
         }
         for _ in 0..letters { s.text.push(next(mut r, bytes)) }
         if s.kind == .Image { s.photo = next(mut r, bytes) }
+        if s.kind == .Image && version >= 5u32 {
+            s.crop = Area { x0: next_f32(mut r, bytes), y0: next_f32(mut r, bytes), x1: next_f32(mut r, bytes), y1: next_f32(mut r, bytes) }
+            if !(s.crop.x0 >= 0.0 && s.crop.x1 > s.crop.x0 && s.crop.x1 <= 1.0 && s.crop.y0 >= 0.0 && s.crop.y1 > s.crop.y0 && s.crop.y1 <= 1.0) { return .None }
+        }
         // Numbers count up from 1, far from the limit unless the file is nonsense.
         if r.bad || s.id > 0x7FFFFFFFu32 || s.group > 0x7FFFFFFFu32 { return .None }
         build(mut s, b.glyphs)

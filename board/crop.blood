@@ -1,0 +1,104 @@
+/// Cropping a photo: the whole of it shows faintly, and dragging the frame decides what is kept.
+/// The photo itself stays where it is, and nothing is lost: the rest can always be brought back.
+namespace board
+
+/// The whole photo `s` shows a part of, as a shape of its own in the right place.
+priv fn whole(s: Shape) -> Shape {
+    let box = box_of(s)
+    let c = middle(box)
+    let w = (box.x1 - box.x0) / (s.crop.x1 - s.crop.x0)
+    let h = (box.y1 - box.y0) / (s.crop.y1 - s.crop.y0)
+    let x = box.x0 - s.crop.x0 * w
+    let y = box.y0 - s.crop.y0 * h
+    // Both turn about their own middles, so find where this one's middle ends up.
+    let m = Pt { x: x + w * 0.5, y: y + h * 0.5 }
+    let to = turned(m, c, s.turn)
+    let a = Pt { x: to.x - w * 0.5, y: to.y - h * 0.5 }
+    Shape { kind: .Image, photo: s.photo, turn: s.turn, a, z: Pt { x: a.x + w, y: a.y + h } }
+}
+
+/// Shows only `crop` of the photo, leaving the photo itself where it is.
+priv fn show_part(mut s: Shape, crop: Area) {
+    let all = whole(s)
+    let w = all.z.x - all.a.x
+    let h = all.z.y - all.a.y
+    let half = Pt { x: (crop.x1 - crop.x0) * w * 0.5, y: (crop.y1 - crop.y0) * h * 0.5 }
+    let m = Pt { x: all.a.x + crop.x0 * w + half.x, y: all.a.y + crop.y0 * h + half.y }
+    let to = turned(m, middle(box_of(all)), s.turn)
+    s.a = Pt { x: to.x - half.x, y: to.y - half.y }
+    s.z = Pt { x: to.x + half.x, y: to.y + half.y }
+    s.crop = crop
+}
+
+priv fn touch_whole(mut b: Board) {
+    let .Some(i) = find(b, b.cropping) else { return }
+    let all = whole(b.shapes[i])
+    let area = around(corners(box_of(all), all.turn)[0], 0.01)
+    for p in corners(box_of(all), all.turn) { area = joined(area, around(p, 0.01)) }
+    area = grown(screen_area(b, area), 14.0 * b.k)
+    touch(mut b, area)
+}
+
+/// Starts cropping photo `i`, unless it is locked or hasn't been read.
+priv fn start_crop(mut b: Board, i: u64) {
+    if b.shapes[i].kind != .Image || b.shapes[i].locked || b.cropping != 0u32 { return }
+    let .Some(p) = photo_at(b, b.shapes[i].photo) else { return }
+    if b.images[p].levels.len() == 0u64 { return }
+    stop_typing(mut b)
+    unpick(mut b)
+    touch_bars(mut b)
+    b.shapes[i].on = true
+    b.cropping = b.shapes[i].id
+    touch_picked(mut b)
+    touch_whole(mut b)
+    touch_bars(mut b)
+}
+
+priv fn stop_crop(mut b: Board) {
+    if b.cropping == 0u32 { return }
+    touch_whole(mut b)
+    b.cropping = 0u32
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+/// Drags `edges` (1 left, 2 right, 4 top, 8 bottom) of the part that is kept, or with none, all of
+/// it across the photo. What is kept is always a whole number of the photo's pixels.
+priv fn crop_to(mut b: Board, edges: u32, at: Pt) {
+    let .Some(i) = find(b, b.cropping) else { return }
+    if b.before.len() == 0u64 { return }
+    let .Some(p) = photo_at(b, b.shapes[i].photo) else { return }
+    if b.images[p].levels.len() == 0u64 { return }
+    let wide = b.images[p].levels[0].w.to_f32()
+    let tall = b.images[p].levels[0].h.to_f32()
+    let n = 0u64
+    while n + 1u64 < b.before.len() && b.before[n].at != i { n += 1u64 }
+    let was = b.before[n].shape
+    let all = whole(was)
+    let d = turned(Pt { x: at.x - b.from.x, y: at.y - b.from.y }, Pt {}, -was.turn)
+    let (x0, x1) = cropped(was.crop.x0, was.crop.x1, d.x / (all.z.x - all.a.x), (edges & 1u32) != 0u32, (edges & 2u32) != 0u32, edges == 0u32, wide)
+    let (y0, y1) = cropped(was.crop.y0, was.crop.y1, d.y / (all.z.y - all.a.y), (edges & 4u32) != 0u32, (edges & 8u32) != 0u32, edges == 0u32, tall)
+    let next = was.clone()
+    show_part(mut next, Area { x0, y0, x1, y1 })
+    // All of it: working out its place anew can shift the faint part by a hair.
+    touch_whole(mut b)
+    b.shapes[i].a = next.a
+    b.shapes[i].z = next.z
+    b.shapes[i].crop = next.crop
+    build(mut b.shapes[i], b.glyphs)
+    touch_whole(mut b)
+    follow(mut b)
+}
+
+/// One direction of a crop: from `lo` to `hi`, pulled by `d` at its start, its end or both, on a
+/// photo `n` pixels long.
+priv fn cropped(lo: f32, hi: f32, d: f32, first: bool, last: bool, both: bool, n: f32) -> (f32, f32) {
+    let least = low(hi - lo, high(1.0, low(n * 0.02, 12.0)) / n)
+    if both {
+        let by = std.f32.round(limit(d, -lo, 1.0 - hi) * n) / n
+        return (limit(lo + by, 0.0, 1.0), limit(hi + by, 0.0, 1.0))
+    }
+    let a = if first { limit(std.f32.round((lo + d) * n) / n, 0.0, hi - least) } else { lo }
+    let z = if last { limit(std.f32.round((hi + d) * n) / n, lo + least, 1.0) } else { hi }
+    (a, z)
+}

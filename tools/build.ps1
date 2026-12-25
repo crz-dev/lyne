@@ -1,4 +1,5 @@
 # Builds build\lyne.exe as a windowed app (no console).
+param([string]$Version = '0.3.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
@@ -32,6 +33,24 @@ for ($i = 0; $i -lt $n; $i++) {
   $list.AddRange([byte[]]$ico[$e..($e + 11)]); $list.AddRange([BitConverter]::GetBytes([uint16]($i + 1)))
 }
 $good = $good -and [Lyne.Res]::UpdateResourceW($h, [IntPtr]14, [IntPtr]1, 0, $list.ToArray(), $list.Count)
+# What Windows shows about the program under Properties, Details.
+function Join-Info([string]$key, [byte[]]$value, [int]$length, [int]$text, [object[]]$inside) {
+  $s = [IO.MemoryStream]::new(); $o = [IO.BinaryWriter]::new($s)
+  $pad = { while ($s.Length % 4) { $o.Write([byte]0) } }
+  $o.Write([uint16]0); $o.Write([uint16]$length); $o.Write([uint16]$text); $o.Write([Text.Encoding]::Unicode.GetBytes("$key`0")); & $pad
+  if ($value.Length) { $o.Write($value) }
+  foreach ($part in $inside) { & $pad; $o.Write([byte[]]$part) }
+  $o.Flush(); $all = $s.ToArray(); [BitConverter]::GetBytes([uint16]$all.Length).CopyTo($all, 0); , $all
+}
+$v = [int[]]$Version.Split('.'); $parts = @([uint32]($v[0] * 65536 + $v[1]), [uint32]($v[2] * 65536))
+$fixed = [byte[]](@([uint32]0xFEEF04BDL, [uint32]0x10000) + $parts + $parts + @([uint32]0x3F, [uint32]0, [uint32]0x40004, [uint32]1, [uint32]0, [uint32]0, [uint32]0) | % { [BitConverter]::GetBytes([uint32]$_) })
+$facts = [ordered]@{ FileDescription = 'lyne whiteboard'; ProductName = 'lyne'; CompanyName = 'crz-dev'; FileVersion = $Version; ProductVersion = $Version; OriginalFilename = 'lyne.exe'; LegalCopyright = 'MIT License, github.com/crz-dev/lyne' }
+$strings = foreach ($f in $facts.Keys) { , (Join-Info $f ([Text.Encoding]::Unicode.GetBytes("$($facts[$f])`0")) ($facts[$f].Length + 1) 1 @()) }
+$table = Join-Info '040904B0' @() 0 1 $strings
+$names = Join-Info 'StringFileInfo' @() 0 1 @(, $table)
+$language = Join-Info 'VarFileInfo' @() 0 1 @(, (Join-Info 'Translation' ([byte[]](9, 4, 0xB0, 4)) 4 0 @()))
+$info = Join-Info 'VS_VERSION_INFO' $fixed $fixed.Length 0 @($names, $language)
+$good = $good -and [Lyne.Res]::UpdateResourceW($h, [IntPtr]16, [IntPtr]1, 0x409, $info, $info.Length)
 if (-not [Lyne.Res]::EndUpdateResourceW($h, -not $good) -or -not $good) { throw 'could not add the icon' }
 # Blood 0.0.22 only makes console programs, which open a terminal window beside the app.
 # Set the PE header's Subsystem field from 3 (console) to 2 (windowed).

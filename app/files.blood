@@ -27,8 +27,9 @@ pub fn wide(s: str) -> u64 needs { lyne.win.Sys, std.Unsafe } {
             n += 1u64
             continue
         }
-        p.write_at(n, (0xD800u32 + ((c - 0x10000u32) >> 10u32)).to_u16())
-        p.write_at(n + 1u64, (0xDC00u32 + ((c - 0x10000u32) & 0x3FFu32)).to_u16())
+        let (first, second) = halves(c)
+        p.write_at(n, first)
+        p.write_at(n + 1u64, second)
         n += 2u64
     }
     at
@@ -124,6 +125,7 @@ priv fn remember(dir: str, path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.write_atomic("${dir}\\current.txt", std.bytes.of_str(path))?
+        note_board(dir, path)
         true
     } catch { _ => false }
 }
@@ -278,6 +280,7 @@ priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: Fonts, 
         }
         picked = free
     }
+    if !home.path.is_empty() { note_board(home.dir, home.path) }
     // An untitled board nothing was drawn on is not worth keeping.
     let spare = if auto && home.safe && b.is_empty() { home.path.clone() } else { "" }
     home = Home { dir: home.dir.clone(), path: picked }
@@ -296,14 +299,29 @@ priv fn take_in(mut b: board.Board, mut fonts: Fonts, bytes: [u8]) -> bool needs
     b.add_excalidraw(bytes)
 }
 
-/// Saves what is picked, or the whole board, as a PNG file of the user's choosing.
+/// Saves what is picked, or the whole board, as a PNG, SVG or PDF file of the user's choosing.
 priv fn save_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs } {
-    let .Some(shot) = b.picture() else {
+    if b.is_empty() {
         tell(hwnd, "There is nothing on the board to save yet.")
         return
     }
-    let .Some(path) = ask_where(hwnd, true, "Save as a picture", "PNG picture|*.png|", "png", "lyne.png", "") else { return }
-    let bytes = ink.png(shot.pixels, shot.w)
+    let .Some((name, kind)) = ask_kind(hwnd, true, "Save as a picture", "PNG picture|*.png|SVG drawing|*.svg|PDF document|*.pdf|", "", "lyne", "") else { return }
+    let path = name.clone()
+    if !has_ending(path, ".png") && !has_ending(path, ".svg") && !has_ending(path, ".pdf") {
+        // The dialog would only ever add the first ending, whichever kind is chosen.
+        path = "${name}${match kind { 2 => ".svg", 3 => ".pdf", _ => ".png" }}"
+        // Nor has it asked about a file of that name.
+        if (std.sys.Fs.exists(path) ?? false) && lyne.win.Sys.say(hwnd, wide("There is a file with this name already. Replace it?\n\n${path}"), wide("lyne"), 0x134u32) != 6i32 { return }
+    }
+    let bytes: Vec<u8> = []
+    if has_ending(path, ".svg") {
+        bytes = b.svg() ?? []
+    } else if has_ending(path, ".pdf") {
+        bytes = b.pdf() ?? []
+    } else {
+        let .Some(shot) = b.picture() else { return }
+        bytes = ink.png(shot.pixels, shot.w)
+    }
     if (try std.sys.Fs.write_atomic(path, bytes)).is_err() { tell(hwnd, "The picture couldn't be saved there. Try another folder.") }
 }
 
@@ -313,6 +331,12 @@ priv fn save_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Un
 /// the suggested name and `start` the folder to begin in. `.None` if it was called off. The
 /// dialog's library is loaded here, not with the program, because it would slow every launch down.
 priv fn ask_where(hwnd: u64, saving: bool, title: str, kinds: str, ending: str, first: str, start: str) -> Option<str> needs { lyne.win.Sys, std.Unsafe } {
+    let .Some((path, _)) = ask_kind(hwnd, saving, title, kinds, ending, first, start) else { return .None }
+    .Some(path)
+}
+
+/// The same, also telling which of `kinds` was picked, counting from 1.
+priv fn ask_kind(hwnd: u64, saving: bool, title: str, kinds: str, ending: str, first: str, start: str) -> Option<(str, u64)> needs { lyne.win.Sys, std.Unsafe } {
     let library = lyne.win.Sys.load(wide("comdlg32.dll"))
     if library == 0u64 { return .None }
     let name: Vec<u8> = std.bytes.of_str(if saving { "GetSaveFileNameW" } else { "GetOpenFileNameW" })
@@ -347,9 +371,9 @@ priv fn ask_where(hwnd: u64, saving: bool, title: str, kinds: str, ending: str, 
     words.write_at(11u64, wide(title))
     // Only folders that exist. Ask before replacing a file, or only take files that exist.
     words.write_at(12u64, if saving { 0x8080Eu64 } else { 0x8180Cu64 })
-    words.write_at(13u64, wide(ending))
+    if !ending.is_empty() { words.write_at(13u64, wide(ending)) }
     if lyne.win.Sys.call(ask, form, 0u32, 0u64, 0i64).to_u64() & 0xFFFFFFFFu64 == 0u64 { return .None }
-    .Some(read_wide(file))
+    .Some((read_wide(file), words.read_at(5u64) >> 32u64))
 }
 
 /// How many 16-bit units come before the closing NUL.

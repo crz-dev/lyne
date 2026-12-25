@@ -15,15 +15,23 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 - **Shapes with character.** Rectangles, ellipses, diamonds, triangles, hexagons, stars, clouds, cylinders and speech bubbles, each drawn as one confident pen line. Or choose clean or dashed.
 - **Arrows that stick** to shapes and follow them around, and bend by their middle.
 - **Turn anything** by the round handle above it. Right angles catch gently, labels turn along and arrows stay attached.
-- **Pictures.** Paste a screenshot, drop files on the window or press `I`. Pictures can be sized, turned and drawn on, and are kept inside the board.
+- **Post-its.** Press `N`, click and type. The words get smaller to fit the note, and arrows stick to it.
+- **Pictures.** Paste a screenshot, drop files on the window or press `I`. Pictures can be sized, cropped, turned and drawn on, and are kept inside the board.
 - **Falls into line.** What you move or resize catches on the edges and middles of what is around it, and on equal distances. Hold `Ctrl` to place it freely.
 - **Opens Excalidraw files.** Open or drop an `.excalidraw` file and it becomes a new board. The file itself is left as it was.
-- **Handwritten text and labels**, sharp at every zoom.
-- **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.1 MB that uses about 24 MB of memory and no CPU while idle.
+- **Handwritten text and labels**, sharp at every zoom, with emoji in colour.
+- **Laser pointer.** Press `K` to point at things with a glowing line that fades away.
+- **Lock** what should stay put with `Ctrl` `L`, and draw over it freely.
+- **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.3 MB that uses about 24 MB of memory and no CPU while idle.
 - **Saves by itself.** Close it and it reopens where you left off: drawing, view, tool and window.
 - **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Double-click the file to open it again. Copied shapes can be pasted into another board.
-- **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as a sharp PNG.
+- **Find any board.** `Ctrl` `F` shows them all as small pictures. Type to search their names and the words on them.
+- **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as PNG, SVG or PDF. SVG and PDF stay sharp at any size.
 - **Light and dark.**
+
+![All boards as small pictures under a search box](docs/finder.png)
+
+![Post-its joined by an arrow, emoji in text, and the laser pointer](docs/notes.png)
 
 ![Above, rough shapes drawn with the pen; below, the same ones after holding still](docs/hold.png)
 
@@ -50,8 +58,11 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 | More shapes | `S` | | Nudge | Arrow keys, with `Shift` for more |
 | Hand | `H` | | Dots on or off | `G` |
 | Add a picture | `I` | | New board, open a board | `Ctrl` `N`, `Ctrl` `O` |
+| Post-it | `N` | | All boards, search | `Ctrl` `F` |
+| Laser pointer | `K` | | Lock, unlock | `Ctrl` `L` |
+| | | | Crop a selected picture | `C`, then `Enter` |
 | | | | Name and save, save as | `Ctrl` `S`, `Ctrl` `Shift` `S` |
-| | | | Save as a PNG picture | `Ctrl` `E` |
+| | | | Save as PNG, SVG or PDF | `Ctrl` `E` |
 | | | | Turn | Drag the round handle |
 
 While drawing or resizing, `Shift` keeps proportions and snaps lines and turning to steps of 15 degrees. `Alt` draws from the middle, or leaves a copy behind when moving. `Ctrl` while moving or resizing turns off snapping.
@@ -71,7 +82,7 @@ pwsh tools/photos-test.ps1     # adds pictures and opens Excalidraw files in rea
 pwsh tools/hold-test.ps1       # draws rough shapes and holds still, at the pace of a hand
 pwsh tools/paste-test.ps1      # pastes pictures, in a window station with a clipboard of its own
 pwsh tools/imports.ps1   # checks that lyne.exe only needs what comes with Windows
-pwsh tools/release.ps1 0.2.0   # packs lyne.exe and its installer into a zip
+pwsh tools/release.ps1 0.3.0   # packs lyne.exe and its installer into a zip
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
@@ -79,7 +90,7 @@ pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the i
 
 ## Install
 
-[Download the zip](https://github.com/crz-dev/lyne/releases/latest) and extract it. `lyne.exe` runs as it is. `Install.cmd` also adds it to the Start menu and has `.lyne` files open with it, and `Uninstall.cmd` undoes that. lyne isn't signed, so Windows may warn about it the first time.
+[Download the zip](https://github.com/crz-dev/lyne/releases/latest) and extract it. `lyne.exe` runs as it is. `Install.cmd` also adds it to the Start menu and has `.lyne` files open with it, and `Uninstall.cmd` undoes that. lyne isn't signed, so Windows may warn about it the first time. Antivirus programs sometimes mistake small unsigned programs for harmful ones: Microsoft Defender did so with one development build of 0.3.0, on a machine-learning guess. If that happens to a download, please open an issue rather than switching protection off.
 
 From a build of your own:
 
@@ -107,10 +118,13 @@ A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%
 ## Known limits
 
 - Draw and hold knows triangles with two even sides, and leaves shapes under about 40 pixels alone, as those are mostly handwriting.
+- The board finder shows boards in lyne's own folder and named ones that lyne has opened. It can't rename or delete them.
 - Undo starts afresh when you switch boards.
 - If another program changes a board's file while it is open in lyne, lyne's version replaces it.
 - Full redraws at 3440x1440 take about 3 ms with 1,000 shapes on screen, and about 19 ms with 10,000.
-- Text uses the Segoe Print font that comes with Windows, and other Windows fonts for Chinese, Japanese and Korean. Emoji and right-to-left scripts are not supported.
+- Text uses the Segoe Print font that comes with Windows, and other Windows fonts for Chinese, Japanese and Korean. Right-to-left scripts are not supported.
+- Emoji made of several joined ones, such as families, flags and skin tones, show as their parts or plain.
+- In SVG and PDF files, letters are outlines, so their text can't be selected or searched.
 - Pictures can be up to 40 MB each, and those above 16 megapixels are shown at half size or less. The formats are the ones Windows can read, which leaves out SVG. In an Excalidraw file, those show as an empty frame.
 - Excalidraw drawings take on lyne's look: its eight colours, three line widths and its own handwriting. Arrows with several corners become ink that ends in an arrow.
 - A photo covering a 3440x1440 screen takes about 12 ms to redraw while panning.

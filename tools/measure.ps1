@@ -12,7 +12,7 @@ public static class LyneProbe {
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32")] static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
-  [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32", EntryPoint = "PostMessageW")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   public static IntPtr Find(int pid) { IntPtr f = IntPtr.Zero; EnumWindows((h, l) => { GetWindowThreadProcessId(h, out uint p); if (p == pid && IsWindowVisible(h)) { f = h; return false; } return true; }, IntPtr.Zero); return f; }
   public static Bitmap Grab(IntPtr h) { GetClientRect(h, out RECT r); var b = new Bitmap(Math.Max(1, r.R), Math.Max(1, r.B)); using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(h, dc, 3); g.ReleaseHdc(dc); } return b; }
   static bool Drawn(Bitmap b) { int n = 0; if (b.Width < 500 || b.GetPixel(b.Width / 2, b.Height - 20).G > 60) return false; for (int y = 0; y < b.Height; y += 2) for (int x = 0; x < b.Width; x += 5) { var c = b.GetPixel(x, y); if (c.B > 110 && c.B < 150 && c.R < 80 && ++n > 8) return true; } return false; }

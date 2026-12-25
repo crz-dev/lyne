@@ -28,8 +28,9 @@ pub struct Image { levels: Vec<Level> = [] }
 
 /// Where a picture lands on the frame: the middle of pixel (`x`, `y`) shows the point
 /// (`u + ux * x + uy * y`, `v + vx * x + vy * y`) of image number `image`, both from 0 to 1.
+/// Only the part between `u0` and `u1`, and `v0` and `v1`, is shown.
 @derive(Copy)
-pub struct Print { image: u64, u: f32, ux: f32, uy: f32, v: f32, vx: f32, vy: f32 }
+pub struct Print { image: u64, u: f32, ux: f32, uy: f32, v: f32, vx: f32, vy: f32, u0: f32 = 0.0, v0: f32 = 0.0, u1: f32 = 1.0, v1: f32 = 1.0 }
 
 /// Everything on screen, back to front: `dots`, `under`, `panels`, `over`.
 pub struct Scene { paper: u32 = 0xFF000000, dots: Dots = Dots {}, segs: Vec<Seg> = [], under: Vec<Mark> = [], panels: Vec<Panel> = [], over: Vec<Mark> = [], images: Vec<Image> = [], prints: Vec<Print> = [] }
@@ -265,7 +266,7 @@ priv fn print(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, image: Imag
             let cx = x.to_f32() + 0.5
             let u = p.u + p.ux * cx + p.uy * cy
             let v = p.v + p.vx * cx + p.vy * cy
-            let cover = clamp01(low(u, 1.0 - u) * wide + 0.5) * clamp01(low(v, 1.0 - v) * tall + 0.5) * m.alpha
+            let cover = clamp01(low(u - p.u0, p.u1 - u) * wide + 0.5) * clamp01(low(v - p.v0, p.v1 - v) * tall + 0.5) * m.alpha
             if !(cover > 0.0) { continue }
             // The four nearest pixels, in 1/256ths of a pixel.
             let sx = (clamp01(u) * lw * 256.0 - 127.5).floor()

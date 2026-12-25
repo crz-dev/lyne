@@ -1,0 +1,154 @@
+namespace board
+
+/// Everything there is, on one board.
+priv fn full_board() -> Board {
+    let b = fresh()
+    let i = 0u64
+    for kind in KINDS {
+        if kind.rigid() { continue }
+        for line in 0..3u32 {
+            b.style = Style { color: (i % 8u64).to_u32(), fill: 2u32 - line, size: (i % 3u64).to_u32(), line }
+            let x = 40.0 + (i % 9u64).to_f32() * 100.0
+            let y = 90.0 + (i / 9u64).to_f32() * 90.0
+            use_tool(mut b, kind)
+            b.down(at(x, y), false)
+            for j in 1..=30u64 {
+                let t = j.to_f32() / 30.0
+                b.now += 8.0
+                b.moved(at(x + 80.0 * t, y + 60.0 * t + (if kind.inked() { 22.0 * std.f32.sin(t * 26.0) } else { 0.0 })))
+            }
+            b.up()
+            if b.typing() {
+                write(mut b, "note")
+                b.key(0x1Bu64, false, false)
+            }
+            i += 1u64
+        }
+    }
+    b
+}
+
+test "exported outlines cover what is painted, for every kind of shape" {
+    provide { std.tasks.PoolTasks } {
+        for light in [false, true] {
+            let b = full_board()
+            choose(mut b, .Hand)
+            b.light = light
+            let .Some(shot) = posed(mut b, FINER) else { assert false; return }
+            let w = shot.w.to_u64()
+            let h = shot.h.to_u64()
+            let d = drawing_of(shot)
+            let all = ink.Block { x0: 0, y0: 0, x1: w, y1: h }
+            let want = Vec.filled<u32>(w * h, 0u32)
+            ink.paint(mut want, w, all, compose(shot, Area { x0: 0.0, y0: 0.0, x1: shot.w, y1: shot.h }, true))
+            let scene = ink.Scene { paper: d.paper }
+            for i in 0..d.pieces.len() {
+                let p = d.pieces[i]
+                let from = scene.segs.len()
+                for e in p.from..p.to {
+                    let start = if e > 0u64 { d.ends[e - 1u64] } else { 0u64 }
+                    for j in start..d.ends[e] {
+                        let q = d.pts[j]
+                        let r = d.pts[if j + 1u64 < d.ends[e] { j + 1u64 } else { start }]
+                        scene.segs.push(ink.Seg { x0: q.x * FINER, y0: q.y * FINER, x1: r.x * FINER, y1: r.y * FINER })
+                    }
+                }
+                mark(mut scene, from, p.ink, p.alpha, true, Area { x0: 0.0, y0: 0.0, x1: shot.w, y1: shot.h }, false)
+            }
+            let got = Vec.filled<u32>(w * h, 0u32)
+            ink.paint(mut got, w, all, scene)
+            // Edges may differ by a shade. Holes, gaps and spikes would differ far more.
+            let off = 0u64
+            for i in 0..got.len() {
+                for shift in [0u32, 8u32, 16u32] {
+                    let p = ((got[i] >> shift) & 0xFFu32).to_i64()
+                    let q = ((want[i] >> shift) & 0xFFu32).to_i64()
+                    if (p - q).abs() > 90i64 {
+                        off += 1u64
+                        break
+                    }
+                }
+            }
+            if off > got.len() / 20000u64 { dbg(off) }
+            assert off <= got.len() / 20000u64
+            assert d.pieces.len() > 40u64
+        }
+    }
+}
+
+test "SVG and PDF files are whole, hold photos, and leave the board as it was" {
+    let b = full_board()
+    a_photo(mut b, 60u64, 40u64)
+    show_part(mut b.shapes[b.shapes.len() - 1u64], Area { x0: 0.25, y0: 0.0, x1: 1.0, y1: 0.5 })
+    unpick(mut b)
+    let was = drawn(b)
+    let .Some(svg) = b.svg() else { assert false; return }
+    let .Some(pdf) = b.pdf() else { assert false; return }
+    assert drawn(b) == was && b.images[0].levels.len() > 0u64 && b.glyphs.contains(65u32)
+    let text = (try std.text.from_utf8(svg)).ok() ?? ""
+    assert text.starts_with("<svg ") && text.ends_with("</svg>\n")
+    assert text.contains("data:image/png;base64,iVBORw0KGgo") && text.contains("clip-path") && !text.contains("NaN")
+    // Every entry in the PDF's table points at its object.
+    let n = 0u64
+    let end = pdf.len()
+    assert pdf[end - 2u64] == 0x46u8
+    let at = 0u64
+    let i = end - 30u64
+    while pdf[i] != 0x66u8 || pdf[i + 1u64] != 0x0Au8 { i += 1u64 }
+    i += 2u64
+    while pdf[i] != 0x0Au8 {
+        at = at * 10u64 + (pdf[i] - 0x30u8).to_u64()
+        i += 1u64
+    }
+    assert pdf[at] == 0x78u8 && pdf[at + 1u64] == 0x72u8
+    // Skip "xref", the count and the first, empty entry.
+    let row = at
+    for _ in 0..3u64 {
+        while pdf[row] != 0x0Au8 { row += 1u64 }
+        row += 1u64
+    }
+    while pdf[row] != 0x74u8 {
+        n += 1u64
+        let start = 0u64
+        for j in 0..10u64 { start = start * 10u64 + (pdf[row + j] - 0x30u8).to_u64() }
+        let name = "${n} 0 obj"
+        for j in 0..name.len() { assert pdf[start + j] == name.byte(j) }
+        row += 20u64
+    }
+    assert n >= 6u64
+    // An empty board has nothing to save.
+    let e = fresh()
+    assert e.svg().is_none() && e.pdf().is_none()
+}
+
+test "numbers are written short and right" {
+    let out: Vec<u8> = []
+    for v in [0.0f32, 1.0, -0.5, 12.345, -3.05, 100.0, 0.07] { put_num(mut out, v) }
+    put_fine(mut out, -1.25)
+    put_fine(mut out, 0.000123)
+    assert ((try std.text.from_utf8(out)).ok() ?? "") == "0 1 -0.5 12.35 -3.05 100 0.07 -1.250000 0.000123 "
+    let code: Vec<u8> = []
+    put_base64(mut code, [77u8, 97u8, 110u8, 77u8])
+    assert ((try std.text.from_utf8(code)).ok() ?? "") == "TWFuTQ=="
+}
+
+test "JPEGs that were turned by the camera are noticed" {
+    let head: Vec<u8> = [0xFFu8, 0xD8u8]
+    let size: [u8; 11] = [0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x20, 0x00, 0x40, 0x03, 0x01]
+    let plain = head.clone()
+    for v in size { plain.push(v) }
+    plain.push(0u8)
+    plain.push(0u8)
+    let .Some(j) = jpeg_of(plain) else { assert false; return }
+    assert j.w == 64u32 && j.h == 32u32 && j.parts == 3u8 && j.upright
+    for turn in [1u8, 6u8] {
+        let v = head.clone()
+        for x in [0xFFu8, 0xE1u8, 0x00u8, 0x22u8, 0x45u8, 0x78u8, 0x69u8, 0x66u8, 0u8, 0u8, 0x4Du8, 0x4Du8, 0u8, 42u8, 0u8, 0u8, 0u8, 8u8, 0u8, 1u8, 1u8, 0x12u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, turn, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8] { v.push(x) }
+        for x in size { v.push(x) }
+        v.push(0u8)
+        v.push(0u8)
+        let .Some(j) = jpeg_of(v) else { assert false; return }
+        assert j.upright == (turn == 1u8)
+    }
+    for n in 0..plain.len() - 2u64 { let _ = jpeg_of(plain[0..n]) }
+}

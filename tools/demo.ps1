@@ -30,7 +30,7 @@ function Write-Text($text) { foreach ($c in $text.ToCharArray()) { if ($c -eq "`
 function Label($text) { Key 13; Write-Text $text; Key 27 }
 # Clicks a style button: 'ink' 0-7, 'size', 'line' or 'fill' 0-2. The bar's width depends on which groups it shows.
 function Look($what, [int]$n, [bool]$Lined = $true, [bool]$Closed = $true, [bool]$Picked = $false) {
-  $wide = 12 + 216 + 13 + 96 + $(if ($Lined) { 109 }) + $(if ($Closed) { 109 }) + $(if ($Picked) { 77 })
+  $wide = 12 + 216 + 13 + 96 + $(if ($Lined) { 109 }) + $(if ($Closed) { 109 }) + $(if ($Picked) { 109 })
   $x = [math]::Floor(($w - $wide) / 2) + 6
   $x += switch ($what) { 'ink' { 27 * $n + 13 } 'size' { 229 + 32 * $n + 16 } 'line' { 338 + 32 * $n + 16 } 'fill' { 338 + $(if ($Lined) { 109 }) + 32 * $n + 16 } }
   Click $x ($tall - 36)
@@ -52,7 +52,7 @@ Stroke 340,245,515,240; Key 0x41; Stroke 705,240,870,245
 Key 0x41; Stroke 950,325,610,300; Stroke 780,342,790,410
 Key 0x1B; Key 0x54; Click 820 440; Write-Text 'not yet'; Key 27
 # Extra shapes
-Key 0x53; $bar = [math]::Floor(($w - 532) / 2); $row = [math]::Floor($bar + 228 - 120)
+Key 0x53; $bar = [math]::Floor(($w - 608) / 2); $row = [math]::Floor($bar + 228 - 120)
 Click ($row + 6 + 38*3 + 19) 97; Look ink 7; Look fill 2; Stroke 130,430,330,560; Label 'cloud'; Stroke 230,402,206,405
 Key 0x53; Click ($row + 6 + 38*4 + 19) 97; Look ink 4; Look fill 0; Stroke 400,430,520,570
 Key 0x53; Click ($row + 6 + 38*2 + 19) 97; Look ink 2; Look fill 2; Stroke 980,430,1090,540; Stroke 1035,402,1062,408
@@ -61,13 +61,15 @@ Key 0x4D; Look ink 4 $false $false; Stroke 610,508,800,504
 Key 0x50; Look ink 0 $false $false
 Curve { param($t) (590 + 230 * $t); (505 + 22 * [math]::Sin($t * 19) * (1 - 0.4 * $t)) } 110
 Curve { param($t) $a = $t * 6.28 * 2.6; (900 + $a * 2.6 * [math]::Cos($a)); (540 + $a * 2.6 * [math]::Sin($a)) } 130
+# A post-it: its own colours sit where the others do.
+Key 0x4E; Stroke 650,545,790,665; Write-Text "Ask Sam `u{1F44D}`u{2615}"; Key 27; Key 0x1B
 Send 0x200 0 600 380
 Shoot $Shot
 # Undo everything from the toolbar, redo it all: the picture must come back exactly.
 $a = [LyneProbe]::Grab($h)
 $undo = 14 + 6 + 32 + 54 + 32 + 13 + 16
 1..60 | % { Send 0x201 1 $undo ($tall - 36); Send 0x202 0 $undo ($tall - 36) }; Start-Sleep -Milliseconds 300; $u = [LyneProbe]::Grab($h)
-1..60 | % { Send 0x201 1 ($undo + 32) ($tall - 36); Send 0x202 0 ($undo + 32) ($tall - 36) }; Send 0x200 0 600 380; Start-Sleep -Milliseconds 300; $r = [LyneProbe]::Grab($h)
+1..60 | % { Send 0x201 1 ($undo + 32) ($tall - 36); Send 0x202 0 ($undo + 32) ($tall - 36) }; Key 0x1B; Send 0x200 0 600 380; Start-Sleep -Milliseconds 300; $r = [LyneProbe]::Grab($h)
 function Compare-Shot($m, $n) { $c = 0; for ($y = 0; $y -lt $m.Height; $y += 2) { for ($x = 0; $x -lt $m.Width; $x += 2) { if ($m.GetPixel($x, $y) -ne $n.GetPixel($x, $y)) { $c++ } } }; $c }
 "undo changed $(Compare-Shot $a $u) sampled pixels; undo + redo left $(Compare-Shot $a $r) different"
 # Picked: a move takes the arrow along.

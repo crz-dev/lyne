@@ -254,7 +254,7 @@ priv fn outline(kind: Kind, a: Pt, z: Pt) -> Vec<Pt> {
             let x = a.x + w * 0.2
             rounded([Pt { x: a.x, y: a.y }, Pt { x: z.x, y: a.y }, Pt { x: z.x, y }, Pt { x: x + t, y }, Pt { x: x - t * 0.35, y: z.y }, Pt { x, y }, Pt { x: a.x, y }].to_vec(), low(low(w, h * 0.76) * 0.2, 16.0))
         }
-        _ => rounded([a, Pt { x: z.x, y: a.y }, z, Pt { x: a.x, y: z.y }].to_vec(), low(small * 0.2, 18.0))
+        _ => rounded([a, Pt { x: z.x, y: a.y }, z, Pt { x: a.x, y: z.y }].to_vec(), if kind == .Note { low(small * 0.05, 5.0) } else { low(small * 0.2, 18.0) })
     }
 }
 
@@ -271,6 +271,7 @@ priv fn page(kind: Kind, a: Pt, z: Pt) -> Area {
         .Cloud => (0.12, 0.16, 0.12, 0.12)
         .Cylinder => (0.05, 0.24, 0.05, 0.08)
         .Bubble => (0.05, 0.04, 0.05, low(0.24, 34.0 / high(h, 1.0)))
+        .Note => (0.07, 0.07, 0.07, 0.07)
         _ => (0.04, 0.04, 0.04, 0.04)
     }
     Area { x0: a.x + w * l, y0: a.y + h * t, x1: z.x - w * r, y1: z.y - h * b }
@@ -291,9 +292,9 @@ priv fn label_box(s: Shape) -> Area {
     let b = Area { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
     for i in 0..s.letters.len() {
         let l = s.letters[i]
-        b = Area { x0: low(b.x0, l.x), y0: low(b.y0, l.y - s.font * 0.85), x1: high(b.x1, l.x), y1: high(b.y1, l.y + s.font * 0.3) }
+        b = Area { x0: low(b.x0, l.x), y0: low(b.y0, l.y - s.fit * 0.85), x1: high(b.x1, l.x), y1: high(b.y1, l.y + s.fit * 0.3) }
     }
-    grown(b, s.font * 0.22)
+    grown(b, s.fit * 0.22)
 }
 
 /// Parallel strokes across `area`, leaving `clear` free for a label.
@@ -417,17 +418,27 @@ priv const LINE_HEIGHT: f32 = 1.42
 priv const BASELINE: f32 = 1.02
 
 priv fn wide(glyphs: Map<u32, Glyph>, code: u32) -> f32 {
-    if glyphs.get_view(code) is .Some(g) { g.wide } else { 0.5 }
+    if glyphs.get_view(code) is .Some(g) { g.wide } else if is_joiner(code) { 0.0 } else { 0.5 }
 }
 
-/// Places each character of `s.text`, wrapping and centring labels inside closed shapes.
+priv fn stands_alone(c: u32) -> bool { (c >= 0x3040u32 && c < 0xA000u32) || c >= 0x1F000u32 }
+
+/// Places each character of `s.text`, wrapping and centring labels inside closed shapes. On a note
+/// the letters shrink until all of them fit.
 priv fn letter(mut s: Shape, glyphs: Map<u32, Glyph>) {
+    s.fit = s.font
+    while !letter_at(mut s, glyphs) && s.kind == .Note && s.fit > 5.0 { s.fit = s.fit * 0.93 }
+}
+
+/// Places the characters at the size `s.fit`. Returns whether they had room, with no word cut.
+priv fn letter_at(mut s: Shape, glyphs: Map<u32, Glyph>) -> bool {
     s.letters.clear()
+    let cut = false
     let label = s.kind.closed()
     let n = s.text.len()
-    if (label && n == 0u64) || (!label && s.kind != .Text) { return }
+    if (label && n == 0u64) || (!label && s.kind != .Text) { return true }
     let box = page(s.kind, s.a, s.z)
-    let most: f32 = if label { high(box.x1 - box.x0, s.font) } else { 1.0e9 }
+    let most: f32 = if label { high(box.x1 - box.x0, s.fit) } else { 1.0e9 }
     // First decide where each line starts.
     let starts: Vec<u64> = [0u64]
     let widths: Vec<f32> = []
@@ -445,15 +456,21 @@ priv fn letter(mut s: Shape, glyphs: Map<u32, Glyph>) {
             i += 1u64
             continue
         }
-        let w = wide(glyphs, c) * s.font
+        let w = wide(glyphs, c) * s.fit
+        // Emoji, Chinese and Japanese may go on a new line anywhere.
+        if i > 0u64 && s.text[i - 1u64] != 10u32 && s.text[i - 1u64] != 0x200Du32 && !is_joiner(c) && (stands_alone(c) || stands_alone(s.text[i - 1u64])) && c != 32u32 {
+            gap = i
+            at_gap = x
+        }
         if x + w > most && c != 32u32 && i > starts[starts.len() - 1u64] {
             if gap > 0u64 {
                 // Take the unfinished word along to the next line.
                 widths.push(at_gap)
                 starts.push(gap)
                 x = 0.0
-                for j in gap..i { x += wide(glyphs, s.text[j]) * s.font }
+                for j in gap..i { x += wide(glyphs, s.text[j]) * s.fit }
             } else {
+                cut = true
                 widths.push(x)
                 starts.push(i)
                 x = 0.0
@@ -469,21 +486,22 @@ priv fn letter(mut s: Shape, glyphs: Map<u32, Glyph>) {
     }
     widths.push(x)
     let rows = starts.len()
-    let tall = rows.to_f32() * LINE_HEIGHT * s.font
+    let tall = rows.to_f32() * LINE_HEIGHT * s.fit
     let top = if label { (box.y0 + box.y1 - tall) * 0.5 } else { s.a.y }
     let widest: f32 = 0.0
     for row in 0..rows {
         widest = high(widest, widths[row])
-        let y = top + (row.to_f32() * LINE_HEIGHT + BASELINE) * s.font
+        let y = top + (row.to_f32() * LINE_HEIGHT + BASELINE) * s.fit
         let x = if label { (box.x0 + box.x1 - widths[row]) * 0.5 } else { s.a.x }
         let end = if row + 1u64 < rows { starts[row + 1u64] } else { n + 1u64 }
         for i in starts[row]..end {
             let code = if i < n { s.text[i] } else { 0u32 }
             s.letters.push(Letter { code, x, y })
-            if i < n && code != 10u32 { x += wide(glyphs, code) * s.font }
+            if i < n && code != 10u32 { x += wide(glyphs, code) * s.fit }
         }
     }
-    if !label { s.z = Pt { x: s.a.x + high(widest, s.font * 0.3), y: s.a.y + tall } }
+    if !label { s.z = Pt { x: s.a.x + high(widest, s.fit * 0.3), y: s.a.y + tall } }
+    !cut && tall <= box.y1 - box.y0
 }
 
 // ---- Putting it together ----
@@ -541,6 +559,9 @@ priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
                 }
             }
         }
+    } else if s.kind == .Note {
+        for p in outline(s.kind, s.a, s.z) { s.area.push(p) }
+        letter(mut s, glyphs)
     } else if s.kind.closed() {
         let line = outline(s.kind, s.a, s.z)
         let around = 2.0 * (s.z.x - s.a.x + s.z.y - s.a.y)
@@ -578,8 +599,10 @@ priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
             s.hatch[i].y = p.y
         }
     }
-    if s.kind.rigid() { for p in corners(box_of(s), s.turn) { b = joined(b, around(p, 0.01)) } }
+    // Notes cast a shadow.
+    let rim: f32 = if s.kind == .Note { 10.0 } else { 0.01 }
+    if s.kind.rigid() || s.kind == .Note { for p in corners(box_of(s), s.turn) { b = joined(b, around(p, rim)) } }
     for i in 0..s.path.len() { b = joined(b, around(Pt { x: s.path[i].x, y: s.path[i].y }, s.path[i].r)) }
-    for i in 0..s.letters.len() { b = joined(b, around(turned(Pt { x: s.letters[i].x + s.font * 0.3, y: s.letters[i].y - s.font * 0.3 }, c, s.turn), s.font * 1.1)) }
+    for i in 0..s.letters.len() { b = joined(b, around(turned(Pt { x: s.letters[i].x + s.fit * 0.3, y: s.letters[i].y - s.fit * 0.3 }, c, s.turn), s.fit * 1.1)) }
     s.bounds = b
 }

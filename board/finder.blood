@@ -1,0 +1,463 @@
+/// All boards at a glance: a card for each with a small picture of it, and a search through their
+/// names and everything written on them. The window lists the files and reads them one by one, so
+/// the cards are there at once and fill in as they are read.
+namespace board
+
+/// A board that can be opened. `name` is empty for one without a name of its own; `when` says when
+/// it last changed.
+pub struct Card { path: str, name: str = "", when: str = "" }
+
+/// What is known about a card once its board has been read.
+priv struct Contents { read: bool = false, title: Vec<u32> = [], lines: Vec<Vec<u32>> = [], folded: Vec<u32> = [] }
+
+priv struct Finder {
+    open: bool = false
+    cards: Vec<Card> = []
+    /// At the same places as `cards`.
+    contents: Vec<Contents> = []
+    thumbs: Vec<ink.Image> = []
+    query: Vec<u32> = []
+    /// The cards that match, and the one Enter would open.
+    hits: Vec<u64> = []
+    chosen: u64 = 0
+    /// How far down the cards are scrolled, and are scrolling to, in pixels.
+    scroll: f32 = 0.0
+    goal: f32 = 0.0
+}
+
+/// Shows `cards`, the first of which is the board on screen.
+pub fn Board.show_finder(mut b: Board, move cards: Vec<Card>) {
+    b.glide = Pt {}
+    b.glide_zoom = 0.0
+    b.trail.clear()
+    hide_tip(mut b)
+    b.hover = 0u64
+    let f = Finder { open: true, cards }
+    for i in 0..f.cards.len() {
+        f.contents.push(Contents { title: codes_of(if f.cards[i].name.is_empty() { "Untitled" } else { f.cards[i].name }) })
+        f.thumbs.push(ink.Image {})
+        f.hits.push(i)
+    }
+    b.finder = f
+    b.touch_all()
+}
+
+priv fn close_finder(mut b: Board) {
+    if !b.finder.open { return }
+    b.finder = Finder {}
+    b.touch_all()
+}
+
+pub fn Board.finding(b: Board) -> bool { b.finder.open }
+
+/// The next card whose board hasn't been read, those that show first. `.None` once all have been.
+pub fn Board.next_card(b: Board) -> Option<u64> {
+    for i in 0..b.finder.hits.len() { if !b.finder.contents[b.finder.hits[i]].read { return .Some(b.finder.hits[i]) } }
+    for i in 0..b.finder.contents.len() { if !b.finder.contents[i].read { return .Some(i) } }
+    .None
+}
+
+pub fn Board.card_path(b: Board, i: u64) -> str { b.finder.cards[i].path.clone() }
+
+/// Every character card `i` can show, so they can be taught.
+pub fn Board.card_letters(b: Board, i: u64) -> Vec<u32> {
+    let out = b.finder.contents[i].title.clone()
+    for j in 0..b.finder.contents[i].lines.len() { for c in 0..b.finder.contents[i].lines[j].len() { out.push(b.finder.contents[i].lines[j][c]) } }
+    out
+}
+
+/// Fills card `i` in from its board, or without one if it can't be read.
+pub fn Board.fill_card(mut b: Board, i: u64, move from: Option<Board>) needs { std.tasks.Tasks } {
+    b.finder.contents[i].read = true
+    b.touch_all()
+    let .Some(c) = move from else { return }
+    let c = c
+    let lines = lines_of(c)
+    if b.finder.cards[i].name.is_empty() && lines.len() > 0u64 { b.finder.contents[i].title = lines[0].clone() }
+    let folded = folded_of(b.finder.contents[i].title)
+    for j in 0..lines.len() {
+        folded.push(10u32)
+        for n in 0..lines[j].len() { folded.push(folded_one(lines[j][n])) }
+    }
+    b.finder.contents[i].lines = lines
+    b.finder.contents[i].folded = folded
+    let w = 340u64
+    let h = 210u64
+    if (b.k * w.to_f32()) > w.to_f32() * 1.2 {
+        w = (w.to_f32() * b.k).to_u64()
+        h = (h.to_f32() * b.k).to_u64()
+    }
+    c.light = b.light
+    let px = small_picture(mut c, w, h)
+    b.finder.thumbs[i] = ink.image_of(move px, w, h)
+    sift(mut b)
+}
+
+/// All of a board on `w` by `h` pixels.
+priv fn small_picture(mut c: Board, w: u64, h: u64) -> Vec<u32> needs { std.tasks.Tasks } {
+    let all = Area {}
+    for i in 0..c.shapes.len() { all = joined(all, c.shapes[i].bounds) }
+    c.w = w.to_f32()
+    c.h = h.to_f32()
+    c.k = 1.0
+    if all.x1 > all.x0 && all.y1 > all.y0 {
+        c.zoom = low(low(c.w * 0.9 / (all.x1 - all.x0), c.h * 0.88 / (all.y1 - all.y0)), w.to_f32() / 500.0)
+        c.cam = Pt { x: middle(all).x - c.w * 0.5 / c.zoom, y: middle(all).y - c.h * 0.5 / c.zoom }
+    }
+    let px = Vec.filled<u32>(w * h, 0u32)
+    let scene = compose(c, Area { x0: 0.0, y0: 0.0, x1: c.w, y1: c.h }, true)
+    scene.images = std.mem.replace(mut c.images, [])
+    ink.paint(mut px, w, ink.Block { x0: 0, y0: 0, x1: w, y1: h }, scene)
+    px
+}
+
+// ---- Words ----
+
+priv fn codes_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() { out.push(c + 0u32) }
+    out
+}
+
+/// Every line written on a board, from top to bottom.
+priv fn lines_of(b: Board) -> Vec<Vec<u32>> {
+    let order: Vec<u64> = []
+    for i in 0..b.shapes.len() {
+        if b.shapes[i].text.len() == 0u64 { continue }
+        let j = order.len()
+        order.push(i)
+        while j > 0u64 && b.shapes[order[j - 1u64]].bounds.y0 > b.shapes[i].bounds.y0 {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = i
+    }
+    let out: Vec<Vec<u32>> = []
+    for i in 0..order.len() {
+        let line: Vec<u32> = []
+        let text = b.shapes[order[i]].text.clone()
+        text.push(10u32)
+        for c in 0..text.len() {
+            if text[c] != 10u32 {
+                line.push(text[c])
+                continue
+            }
+            let some = false
+            for j in 0..line.len() { if line[j] > 32u32 { some = true } }
+            if some { out.push(line.clone()) }
+            line.clear()
+        }
+    }
+    out
+}
+
+/// A character the way the search sees it: small, and without accents on the common ones.
+priv fn folded_one(c: u32) -> u32 {
+    let c = c
+    if c >= 65u32 && c <= 90u32 { return c + 32u32 }
+    if c < 0xC0u32 { return c }
+    if c <= 0xDEu32 && c != 0xD7u32 { c += 32u32 }
+    if c >= 0xE0u32 && c <= 0xFFu32 {
+        let plain = "aaaaaa.ceeeeiiii.nooooo.ouuuuy.y"
+        let p = plain.byte((c - 0xE0u32).to_u64()).to_u32()
+        return if p == 46u32 { c } else { p }
+    }
+    if (c >= 0x391u32 && c <= 0x3A9u32) || (c >= 0x410u32 && c <= 0x42Fu32) { return c + 32u32 }
+    if c >= 0x400u32 && c <= 0x40Fu32 { return c + 80u32 }
+    c
+}
+
+priv fn folded_of(v: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..v.len() { out.push(folded_one(v[i])) }
+    out
+}
+
+priv fn holds(text: Vec<u32>, word: Vec<u32>) -> bool {
+    let n = word.len()
+    if n > text.len() { return false }
+    for i in 0..=text.len() - n {
+        let j = 0u64
+        while j < n && text[i + j] == word[j] { j += 1u64 }
+        if j == n { return true }
+    }
+    false
+}
+
+priv fn asked(b: Board) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    let word: Vec<u32> = []
+    for i in 0..=b.finder.query.len() {
+        let c = if i < b.finder.query.len() { b.finder.query[i] } else { 32u32 }
+        if c > 32u32 { word.push(folded_one(c)) } else if word.len() > 0u64 {
+            out.push(word.clone())
+            word.clear()
+        }
+    }
+    out
+}
+
+/// Finds the cards that hold every word of the search.
+priv fn sift(mut b: Board) {
+    let words = asked(b)
+    let was = if b.finder.chosen < b.finder.hits.len() { b.finder.hits[b.finder.chosen] } else { 0u64 }
+    b.finder.hits.clear()
+    b.finder.chosen = 0u64
+    for i in 0..b.finder.cards.len() {
+        let all = true
+        let known = if b.finder.contents[i].folded.len() > 0u64 { b.finder.contents[i].folded.clone() } else { folded_of(b.finder.contents[i].title) }
+        for w in 0..words.len() { if !holds(known, words[w]) { all = false } }
+        if !all { continue }
+        if i == was { b.finder.chosen = b.finder.hits.len() }
+        b.finder.hits.push(i)
+    }
+    scroll_to(mut b, b.finder.goal)
+    b.touch_all()
+}
+
+// ---- Layout, in pixels ----
+
+priv const FINDER_TOP: f32 = 92.0
+
+/// How many cards go side by side, and the width of each and height of its picture.
+priv fn grid(b: Board) -> (u64, f32, f32) {
+    let room = b.w - 2.0 * 28.0 * b.k + 18.0 * b.k
+    let n = high((room / (258.0 * b.k)).floor(), 1.0)
+    let w = (room / n - 18.0 * b.k).floor()
+    (n.to_u64(), w, ((w - 12.0 * b.k) * 0.62).floor())
+}
+
+priv fn card_area(b: Board, at: u64) -> Area {
+    let (n, w, h) = grid(b)
+    let tall = h + 62.0 * b.k
+    let x = 28.0 * b.k + (at % n).to_f32() * (w + 18.0 * b.k)
+    let y = FINDER_TOP * b.k + (at / n).to_f32() * (tall + 18.0 * b.k) - b.finder.scroll.floor()
+    Area { x0: x, y0: y, x1: x + w, y1: y + tall }
+}
+
+priv fn scroll_to(mut b: Board, y: f32) {
+    let last = card_area(b, if b.finder.hits.len() > 0u64 { b.finder.hits.len() - 1u64 } else { 0u64 })
+    b.finder.goal = limit(y, 0.0, high(last.y1 + b.finder.scroll.floor() + 28.0 * b.k - b.h, 0.0))
+}
+
+priv fn search_area(b: Board) -> Area {
+    let w = low(520.0 * b.k, b.w - 160.0 * b.k)
+    let x = ((b.w - w) * 0.5).floor()
+    Area { x0: x, y0: 24.0 * b.k, x1: x + w, y1: 68.0 * b.k }
+}
+priv fn close_area(b: Board) -> Area { Area { x0: b.w - 62.0 * b.k, y0: 28.0 * b.k, x1: b.w - 26.0 * b.k, y1: 64.0 * b.k } }
+
+/// The place among the matching cards under `p`.
+priv fn card_at(b: Board, p: Pt) -> Option<u64> {
+    if p.y < 80.0 * b.k { return .None }
+    for i in 0..b.finder.hits.len() { if inside(card_area(b, i), p) { return .Some(i) } }
+    .None
+}
+
+// ---- Input ----
+
+priv fn finder_down(mut b: Board, p: Pt) {
+    if inside(close_area(b), p) { close_finder(mut b) } else if card_at(b, p) is .Some(i) {
+        b.finder.chosen = i
+        open_card(mut b)
+    }
+}
+
+priv fn open_card(mut b: Board) {
+    if b.finder.chosen >= b.finder.hits.len() { return }
+    let i = b.finder.hits[b.finder.chosen]
+    let path = b.finder.cards[i].path.clone()
+    close_finder(mut b)
+    // The first card is the board on screen already.
+    if i == 0u64 { return }
+    b.picked_file = path
+    b.wanted = .Open
+}
+
+priv fn finder_moved(mut b: Board, p: Pt) {
+    let was = inside(close_area(b), b.mouse)
+    let moved = p.x != b.mouse.x || p.y != b.mouse.y
+    b.mouse = p
+    if was != inside(close_area(b), p) { b.touch_all() }
+    if !moved { return }
+    if card_at(b, p) is .Some(i) {
+        if i != b.finder.chosen {
+            b.finder.chosen = i
+            b.touch_all()
+        }
+    }
+}
+
+priv fn finder_step(mut b: Board, ms: f32) {
+    let part = 1.0 - std.f32.exp(-limit(ms, 1.0, 100.0) / 38.0)
+    let next = b.finder.scroll + (b.finder.goal - b.finder.scroll) * part
+    if (next - b.finder.goal).abs() < 0.6 { next = b.finder.goal }
+    b.finder.scroll = next
+    b.touch_all()
+}
+
+priv fn finder_key(mut b: Board, code: u64, ctrl: bool) {
+    let (n, _, _) = grid(b)
+    let last = b.finder.hits.len()
+    let at = b.finder.chosen
+    match code {
+        0x1B => { close_finder(mut b); return }
+        0x46 => { if ctrl { close_finder(mut b) }; return }
+        0x0D => { open_card(mut b); return }
+        0x08 => {
+            if ctrl { b.finder.query.clear() } else { b.finder.query.truncate(step_over(b.finder.query, b.finder.query.len(), false)) }
+            sift(mut b)
+            return
+        }
+        0x25 => if at > 0u64 { at -= 1u64 }
+        0x27 => at += 1u64
+        0x26 => if at >= n { at -= n }
+        0x28 => if at + n < last || at / n < (std.num.max(last, 1u64) - 1u64) / n { at = std.num.min(at + n, last - 1u64) }
+        0x24 => at = 0u64
+        0x23 => at = std.num.max(last, 1u64) - 1u64
+        _ => { return }
+    }
+    if at >= last { return }
+    b.finder.chosen = at
+    // Bring it into view.
+    let a = card_area(b, at)
+    let y = b.finder.scroll.floor()
+    if a.y0 < FINDER_TOP * b.k { scroll_to(mut b, y + a.y0 - FINDER_TOP * b.k) } else if a.y1 > b.h - 20.0 * b.k { scroll_to(mut b, y + a.y1 - b.h + 28.0 * b.k) }
+    b.touch_all()
+}
+
+priv fn finder_type(mut b: Board, codes: [u32]) {
+    for i in 0..codes.len() { if codes[i] >= 32u32 && b.finder.query.len() < 200u64 { b.finder.query.push(codes[i]) } }
+    b.finder.chosen = 0u64
+    b.finder.goal = 0.0
+    b.finder.scroll = 0.0
+    sift(mut b)
+}
+
+// ---- Drawing ----
+
+/// The first characters of `v` that fit in `room` interface units, with dots if some don't.
+priv fn trimmed(b: Board, v: Vec<u32>, size: f32, room: f32) -> Vec<u32> {
+    let w: f32 = 0.0
+    let dots = 3.0 * wide(b.glyphs, INTERFACE + 46u32) * size
+    let fits = 0u64
+    for i in 0..v.len() {
+        w += face(b, v[i]) * size
+        if w <= room - dots { fits = i + 1u64 }
+    }
+    if w <= room { return v.clone() }
+    let out: Vec<u32> = []
+    for i in 0..fits { out.push(v[i]) }
+    for _ in 0..3u64 { out.push(46u32) }
+    out
+}
+
+/// How wide an interface character is.
+priv fn face(b: Board, c: u32) -> f32 { if is_joiner(c) { 0.0 } else { wide(b.glyphs, INTERFACE + c) } }
+
+priv fn say_all(b: Board, v: Vec<u32>, at: Pt, size: f32, ink: u32, a: Area, mut scene: ink.Scene) -> f32 {
+    let x = at.x
+    for i in 0..v.len() {
+        add_glyph(b, INTERFACE + v[i], Pt { x, y: at.y }, size * b.k, 0.0, ink, 1.0, a, false, mut scene)
+        x += face(b, v[i]) * size * b.k
+    }
+    x
+}
+
+/// A filled rounded rectangle among the marks, so pictures and letters can go on top of it.
+priv fn slab(a: Area, radius: f32, ink: u32, mut scene: ink.Scene) {
+    let line = rounded([Pt { x: a.x0, y: a.y0 }, Pt { x: a.x1, y: a.y0 }, Pt { x: a.x1, y: a.y1 }, Pt { x: a.x0, y: a.y1 }].to_vec(), radius)
+    let from = scene.segs.len()
+    for i in 0..line.len() {
+        let q = line[(i + 1u64) % line.len()]
+        scene.segs.push(ink.Seg { x0: line[i].x, y0: line[i].y, x1: q.x, y1: q.y })
+    }
+    mark(mut scene, from, ink, 1.0, true, a, false)
+}
+
+/// The line of a card's writing that holds the first word asked for, or when it last changed.
+priv fn underline(b: Board, i: u64, words: Vec<Vec<u32>>) -> Vec<u32> {
+    if words.len() > 0u64 {
+        for w in 0..words.len() {
+            if holds(folded_of(b.finder.contents[i].title), words[w]) { continue }
+            for j in 0..b.finder.contents[i].lines.len() {
+                if holds(folded_of(b.finder.contents[i].lines[j]), words[w]) { return b.finder.contents[i].lines[j].clone() }
+            }
+        }
+    }
+    codes_of(if i == 0u64 { "Open now" } else { b.finder.cards[i].when })
+}
+
+priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
+    let k = b.k
+    let t = theme(b)
+    let scene = ink.Scene { paper: t.paper }
+    let words = asked(b)
+    let (_, w, h) = grid(b)
+    for at in 0..b.finder.hits.len() {
+        let c = card_area(b, at)
+        if c.y1 < 0.0 || c.y0 > b.h { continue }
+        let i = b.finder.hits[at]
+        let chosen = at == b.finder.chosen
+        slab(c, 12.0 * k, if chosen { t.accent } else { t.edge }, mut scene)
+        let rim = (if chosen { 2.0 } else { 1.0 }) * k
+        slab(grown(c, -rim), 12.0 * k - rim, t.bar, mut scene)
+        let p = Area { x0: c.x0 + 6.0 * k, y0: c.y0 + 6.0 * k, x1: c.x0 + w - 6.0 * k, y1: c.y0 + 6.0 * k + h }
+        slab(p, 7.0 * k, t.paper, mut scene)
+        if b.finder.thumbs[i].levels.len() > 0u64 {
+            let q = grown(p, -2.0 * k)
+            scene.prints.push(ink.Print { image: i, ux: 1.0 / (q.x1 - q.x0), uy: 0.0, u: -q.x0 / (q.x1 - q.x0), vx: 0.0, vy: 1.0 / (q.y1 - q.y0), v: -q.y0 / (q.y1 - q.y0) })
+            scene.under.push(ink.Mark { from: 0u64, to: 0u64, ink: 0u32, print: scene.prints.len(), x0: q.x0, y0: q.y0, x1: q.x1, y1: q.y1 })
+        } else if b.finder.contents[i].read {
+            let sorry = "Can't be opened"
+            say(b, sorry, Pt { x: (p.x0 + p.x1 - said(b, sorry, 12.5) * k) * 0.5, y: (p.y0 + p.y1) * 0.5 }, 12.5, t.faint, a, false, mut scene)
+        }
+        let room = w / k - 28.0
+        let _ = say_all(b, trimmed(b, b.finder.contents[i].title, 14.0, room), Pt { x: c.x0 + 14.0 * k, y: p.y1 + 24.0 * k }, 14.0, t.plain, a, mut scene)
+        let _ = say_all(b, trimmed(b, underline(b, i, words), 12.0, room), Pt { x: c.x0 + 14.0 * k, y: p.y1 + 43.0 * k }, 12.0, 0xFF8A8A96u32, a, mut scene)
+    }
+    if b.finder.hits.len() == 0u64 {
+        let none = "No board has that on it."
+        say(b, none, Pt { x: ((b.w - said(b, none, 15.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() }, 15.0, 0xFF7A7A86u32, a, false, mut scene)
+    }
+    // Cards scroll away behind the search field.
+    slab(Area { x0: -30.0, y0: -30.0, x1: b.w + 30.0, y1: 80.0 * k }, 0.0, t.paper, mut scene)
+    let s = search_area(b)
+    slab(s, 13.0 * k, t.edge, mut scene)
+    slab(grown(s, -k), 12.0 * k, t.bar, mut scene)
+    let o = Pt { x: s.x0 + 14.0 * k, y: s.y0 + 12.0 * k }
+    let lens: Vec<Pt> = []
+    arc(mut lens, Pt { x: o.x + 8.6 * k, y: o.y + 8.6 * k }, 5.6 * k, 5.6 * k, 0.0, 1.0)
+    let ring: Vec<f32> = []
+    for i in 0..lens.len() {
+        ring.push(lens[i].x)
+        ring.push(lens[i].y)
+    }
+    add_line(ring, 0.8 * k, t.plain, 1.0, false, mut scene)
+    add_line([o.x + 12.8 * k, o.y + 12.8 * k, o.x + 17.0 * k, o.y + 17.0 * k], 0.8 * k, t.plain, 1.0, false, mut scene)
+    let base = Pt { x: s.x0 + 44.0 * k, y: s.y0 + 27.5 * k }
+    let end = base.x
+    if b.finder.query.len() == 0u64 {
+        let n = b.finder.cards.len()
+        say(b, if n == 1u64 { "Search your board" } else { "Search ${n} boards" }, Pt { x: base.x + 6.0 * k, y: base.y }, 15.0, t.faint, a, false, mut scene)
+    } else {
+        // The end of a long search is what is being typed.
+        let from = 0u64
+        let long: f32 = 0.0
+        for i in 0..b.finder.query.len() { long += face(b, b.finder.query[i]) * 15.0 }
+        while long > (s.x1 - s.x0) / k - 64.0 && from < b.finder.query.len() {
+            long -= face(b, b.finder.query[from]) * 15.0
+            from += 1u64
+        }
+        end = say_all(b, b.finder.query[from..b.finder.query.len()].to_vec(), base, 15.0, t.plain, a, mut scene)
+    }
+    add_line([end + 1.5 * k, s.y0 + 13.0 * k, end + 1.5 * k, s.y1 - 13.0 * k], 0.7 * k, t.accent, 1.0, false, mut scene)
+    let x = close_area(b)
+    if inside(x, b.mouse) { slab(x, 9.0 * k, t.hover, mut scene) }
+    let m = middle(x)
+    add_line([m.x - 5.5 * k, m.y - 5.5 * k, m.x + 5.5 * k, m.y + 5.5 * k], 0.8 * k, t.plain, 1.0, false, mut scene)
+    add_line([m.x - 5.5 * k, m.y + 5.5 * k, m.x + 5.5 * k, m.y - 5.5 * k], 0.8 * k, t.plain, 1.0, false, mut scene)
+    scene
+}
+
+pub fn Board.card_count(b: Board) -> u64 { b.finder.cards.len() }

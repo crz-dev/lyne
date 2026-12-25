@@ -22,7 +22,7 @@ public static class Own {
   [DllImport("user32")] static extern bool AttachThreadInput(uint a, uint b, bool on);
   [DllImport("kernel32")] static extern uint GetCurrentThreadId();
   [DllImport("user32")] static extern bool SetKeyboardState(byte[] keys);
-  [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32", EntryPoint = "PostMessageW")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32")] static extern bool OpenClipboard(IntPtr h); [DllImport("user32")] static extern bool EmptyClipboard(); [DllImport("user32")] static extern bool CloseClipboard();
   [DllImport("user32")] static extern IntPtr SetClipboardData(uint f, IntPtr m); [DllImport("user32", CharSet = CharSet.Unicode)] public static extern uint RegisterClipboardFormatW(string n);
   [DllImport("kernel32")] static extern IntPtr GlobalAlloc(uint f, IntPtr n); [DllImport("kernel32")] static extern IntPtr GlobalLock(IntPtr h); [DllImport("kernel32")] static extern bool GlobalUnlock(IntPtr h);
@@ -36,7 +36,10 @@ public static class Own {
   public static int Start(string line, string desktop) { var s = new Startup { desktop = desktop }; s.cb = Marshal.SizeOf(s); if (!CreateProcessW(null, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref s, out Info p)) throw new Exception("start: " + Marshal.GetLastWin32Error()); return p.pid; }
   public static IntPtr Window(int pid) { var f = IntPtr.Zero; EnumDesktopWindows(IntPtr.Zero, (h, l) => { GetWindowThreadProcessId(h, out uint p); var s = new StringBuilder(99); GetClassNameW(h, s, 99); if (p == pid && s.ToString().StartsWith("lyne")) { f = h; return false; } return true; }, IntPtr.Zero); return f; }
   public static void Put(uint format, byte[] bytes, bool first) { for (int i = 0; !OpenClipboard(IntPtr.Zero); i++) { if (i > 50) throw new Exception("clipboard busy"); Thread.Sleep(20); } if (first) EmptyClipboard(); var h = GlobalAlloc(2, (IntPtr)bytes.Length); Marshal.Copy(bytes, 0, GlobalLock(h), bytes.Length); GlobalUnlock(h); if (SetClipboardData(format, h) == IntPtr.Zero) throw new Exception("clipboard"); CloseClipboard(); }
-  public static void Paste(IntPtr h) { var t = GetWindowThreadProcessId(h, out _); var me = GetCurrentThreadId(); AttachThreadInput(me, t, true); var k = new byte[256]; k[0x11] = 0x80; SetKeyboardState(k); PostMessage(h, 0x100, (IntPtr)0x56, IntPtr.Zero); Thread.Sleep(500); SetKeyboardState(new byte[256]); AttachThreadInput(me, t, false); }
+  [DllImport("user32")] static extern IntPtr GetClipboardData(uint f);
+  public static string Read() { if (!OpenClipboard(IntPtr.Zero)) return null; var m = GetClipboardData(13); var s = m == IntPtr.Zero ? null : Marshal.PtrToStringUni(GlobalLock(m)); if (m != IntPtr.Zero) GlobalUnlock(m); CloseClipboard(); return s; }
+  public static void Paste(IntPtr h) { WithCtrl(h, 0x56); }
+  public static void WithCtrl(IntPtr h, int key) { var t = GetWindowThreadProcessId(h, out _); var me = GetCurrentThreadId(); AttachThreadInput(me, t, true); var k = new byte[256]; k[0x11] = 0x80; SetKeyboardState(k); PostMessage(h, 0x100, (IntPtr)key, IntPtr.Zero); Thread.Sleep(500); SetKeyboardState(new byte[256]); AttachThreadInput(me, t, false); }
 }
 '@
 $exe = (Resolve-Path "$PSScriptRoot\..\build\lyne.exe").Path
@@ -71,6 +74,11 @@ try {
     # Words win over a picture of them, as spreadsheets offer both.
     [Own]::Put(13, [Text.Encoding]::Unicode.GetBytes("words`0"), $true); [Own]::Put(8, (New-Dib 90 90 32 0), $false); [Own]::Paste($h)
     [Own]::Put(8, [byte[]](1, 2, 3), $true); [Own]::Paste($h)
+    # Emoji take two units each on the clipboard. Paste some, then edit that text and copy it back.
+    $words = "go `u{1F680}`u{1F469}`u{200D}`u{1F4BB} caf`u{E9}"
+    [Own]::Put(13, [Text.Encoding]::Unicode.GetBytes("$words`0"), $true); [Own]::Paste($h); [Own]::Put(13, [Text.Encoding]::Unicode.GetBytes("other`0"), $true)
+    [void][Own]::PostMessage($h, 0x100, 0x0D, 0); Start-Sleep -Milliseconds 200; [Own]::WithCtrl($h, 0x43); $back = [Own]::Read(); [void][Own]::PostMessage($h, 0x100, 0x1B, 0)
+    Check "emoji can be pasted and copied ($back)" ($back -ceq $words)
     Start-Sleep -Milliseconds 1200; [void][Own]::PostMessage($h, 0x10, 0, 0)
     Check 'lyne survives it all and closes' ((Get-Process -Id $script:app -ErrorAction Ignore | ForEach-Object { $_.WaitForExit(5000) }) -ne $false)
   $all = @(Get-Photos)

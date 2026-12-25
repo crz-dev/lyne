@@ -286,10 +286,10 @@ test "every shape can be drawn, stays inside its box, and is picked afterwards" 
             draw(mut b, kind, at(300.0, 200.0), at(520.0, 330.0))
             assert b.shapes.len() == 1u64
             let s = b.shapes[0]
-            assert s.path.len() > 1u64
+            assert s.path.len() > 1u64 || kind == .Note
             assert s.bounds.x0 > 280.0 && s.bounds.x1 < 540.0 && s.bounds.y0 > 180.0 && s.bounds.y1 < 350.0
             assert s.bounds.x1 - s.bounds.x0 > 200.0
-            assert s.on == !kind.inked()
+            assert s.on == !(kind.inked() || kind == .Note) && b.typing() == (kind == .Note)
             assert touches(s, at(410.0, 265.0), 4.0) > 0u64
         }
     }
@@ -549,7 +549,7 @@ test "every button does something sensible and never draws" {
                 if id != LEVEL && (id < INKS || id >= FILLS) { assert !button_name(b, id).is_empty() }
             }
         }
-        for id in 1..DELETE {
+        for id in 1..CROP {
             let r = button(b, id)
             if r.x1 > r.x0 && id != UNDO && id != DUPLICATE {
                 click(mut b, at((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5))

@@ -115,8 +115,13 @@ priv fn refresh(hwnd: u64, mut b: board.Board, mut pixels: Vec<u32>) needs { lyn
         b.resize(w.to_f32(), h.to_f32())
     }
     let blocks = b.paint(mut pixels)
+    if blocks.len() > 0u64 { present(hwnd, pixels, w, blocks) }
+    // A fading laser line moves on once per frame, not as fast as it can.
+    if b.glowing() {
+        let _ = lyne.win.Sys.flush()
+        return
+    }
     if blocks.len() == 0u64 { return }
-    present(hwnd, pixels, w, blocks)
     // Full redraws (panning, zooming) keep pace with the display instead of racing ahead of it.
     // Drawing never waits, so ink reaches the screen as soon as it can.
     let at = blocks[0]
@@ -133,15 +138,15 @@ priv fn dress(hwnd: u64, b: board.Board) needs { lyne.win.Sys } {
 // ---- Fonts ----
 
 /// Fonts are opened the first time they are needed: handwriting, interface, then stand-ins for
-/// characters the handwriting font lacks, such as symbols, Chinese, Japanese and Korean.
-priv struct Fonts { dc: [u64; 6] = [0, 0, 0, 0, 0, 0] }
+/// characters the handwriting font lacks, such as symbols, Chinese, Japanese and Korean, and emoji.
+priv struct Fonts { dc: [u64; 7] = [0, 0, 0, 0, 0, 0, 0], palette: Palette = Palette {} }
 
 /// The size outlines are read at. Bigger keeps more detail.
 priv const EM: f32 = 1000.0
 
 priv fn font(mut f: Fonts, which: u64) -> u64 needs { lyne.win.Sys, std.Unsafe } {
     if f.dc[which] == 0u64 {
-        let name = match which { 0 => "Segoe Print", 1 => "Segoe UI", 2 => "Segoe UI Symbol", 3 => "Microsoft YaHei UI", 4 => "Yu Gothic UI", _ => "Malgun Gothic" }
+        let name = match which { 0 => "Segoe Print", 1 => "Segoe UI", 2 => "Segoe UI Symbol", 3 => "Microsoft YaHei UI", 4 => "Yu Gothic UI", 5 => "Malgun Gothic", _ => "Segoe UI Emoji" }
         let dc = lyne.win.Sys.memory_dc(0u64)
         let _ = lyne.win.Sys.select(dc, lyne.win.Sys.font(-(EM.to_i32()), 0i32, 0i32, 0i32, if which == 1u64 { 600i32 } else { 400i32 }, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 0u32, 0u32, wide(name)))
         f.dc[which] = dc
@@ -154,11 +159,21 @@ priv fn teach(mut b: board.Board, mut f: Fonts, code: u32) needs { lyne.win.Sys,
     if b.glyphs.contains(code) || code == 10u32 { return }
     let interface = code >= board.INTERFACE
     let c = if interface { code - board.INTERFACE } else { code }
-    if c > 0xFFFFu32 { return }
+    if board.is_joiner(c) { return }
+    if is_emoji(c) {
+        if emoji(mut f, c) is .Some(g) {
+            b.glyphs.insert(code, g)
+            return
+        }
+    }
+    if c > 0xFFFFu32 {
+        b.glyphs.insert(code, rare(mut f, c))
+        return
+    }
     let which = if interface { 1u64 } else { 0u64 }
-    if !interface {
+    if c > 126u32 || !interface {
         which = 2u64
-        for i in [0u64, 2u64, 3u64, 4u64, 5u64] {
+        for i in [if interface { 1u64 } else { 0u64 }, 2u64, 3u64, 4u64, 5u64] {
             let index: [u16; 1] = [0]
             let _ = lyne.win.Sys.glyph_index(font(mut f, i), [c.to_u16()], 1i32, mut index, 1u32)
             if index[0] != 0xFFFFu16 {
@@ -232,11 +247,12 @@ priv fn clipboard_text(hwnd: u64) -> Vec<u32> needs { lyne.win.Sys, std.Unsafe }
         if at != 0u64 {
             let p = std.ffi.MutPtr.from_raw<u16>(at)
             let most = std.num.min(lyne.win.Sys.memory_size(memory) / 2u64, 20000u64)
+            let lead = 0u32
             for i in 0..most {
                 let c = p.read_at(i).to_u32()
                 if c == 0u32 { break }
                 if c == 9u32 { for _ in 0..4u64 { out.push(32u32) } }
-                if (c >= 32u32 || c == 10u32) && !(c >= 0xD800u32 && c < 0xE000u32) { out.push(c) }
+                if c >= 32u32 || c == 10u32 { take_unit(mut out, mut lead, c) }
             }
             let _ = lyne.win.Sys.unlock(memory)
         }
@@ -269,6 +285,13 @@ priv fn copy_text(hwnd: u64, text: Vec<u32>) needs { lyne.win.Sys, std.Unsafe } 
             p.write_at(n, 13u16)
             n += 1u64
         }
+        if text[i] > 0xFFFFu32 {
+            let (first, second) = halves(text[i])
+            p.write_at(n, first)
+            p.write_at(n + 1u64, second)
+            n += 2u64
+            continue
+        }
         p.write_at(n, text[i].to_u16())
         n += 1u64
     }
@@ -298,8 +321,10 @@ priv fn copy_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Un
 // ---- Input ----
 
 /// What has to be remembered from one message to the next.
-/// `dropped` is a board to open that was dropped onto the window, or "".
-priv struct Session { dropped: str = "", fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0 }
+/// `dropped` is a board to open that was dropped onto the window, or "", and `lead` the first half of
+/// a typed character that comes in two. `found` is set when the last click was among the cards of
+/// all boards: the second half of a double click there must not land on the board it opened.
+priv struct Session { dropped: str = "", lead: u32 = 0, fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0, found: bool = false }
 
 /// The signed 16-bit halves Windows packs mouse positions into.
 priv fn half(l: i64, high: bool) -> i32 {
@@ -392,6 +417,8 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
             let _ = lyne.win.Sys.track(mut t)
         }
         0x0201 | 0x0203 | 0x0207 => {
+            if m.kind == 0x0203u32 && s.found && !b.finding() { return true }
+            s.found = b.finding()
             s.last = board.Trail { x: m.x, y: m.y, time: m.time }
             b.now = m.time.to_f64()
             if m.kind == 0x0203u32 { b.double(point(m.l)) } else { b.down(point(m.l), space || m.kind == 0x0207u32) }
@@ -418,9 +445,11 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
         }
         0x0102 => {
             let c = (m.w & 0xFFFFu64).to_u32()
-            if b.typing() && c >= 32u32 && c != 127u32 && !(c >= 0xD800u32 && c < 0xE000u32) {
-                teach(mut b, mut s.fonts, c)
-                b.type_text([c])
+            if b.typing() && c >= 32u32 && c != 127u32 {
+                let typed: Vec<u32> = []
+                take_unit(mut typed, mut s.lead, c)
+                for i in 0..typed.len() { teach(mut b, mut s.fonts, if b.finding() { board.INTERFACE + typed[i] } else { typed[i] }) }
+                if typed.len() > 0u64 { b.type_text(typed) }
             }
         }
         0x0101 => {}
@@ -441,7 +470,7 @@ priv fn clipboard_key(hwnd: u64, mut b: board.Board, mut s: Session, key: u64) n
         }
         let text = clipboard_text(hwnd)
         if !b.typing() && text.len() == 0u64 && paste_photo(hwnd, mut b, mut s) { return }
-        for i in 0..text.len() { teach(mut b, mut s.fonts, text[i]) }
+        for i in 0..text.len() { teach(mut b, mut s.fonts, if b.finding() { board.INTERFACE + text[i] } else { text[i] }) }
         if b.typing() { b.type_text(text) } else { b.paste_text(text) }
         return
     }
@@ -564,7 +593,13 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
         refresh(hwnd, mut b, mut pixels)
         let due = false
         let more = true
-        if b.gliding() {
+        if b.next_card().is_some() {
+            // Read the next board for its card, unless something else is waiting.
+            more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+            if !more { read_card(mut b, mut session.fonts) }
+            clock = 0u64
+            if !more && b.gliding() { b.step(16.0) }
+        } else if b.gliding() {
             // Keep the view easing along between messages.
             let now = std.perf.now_ns()
             b.step(if clock == 0u64 { 7.0 } else { (now - clock).to_f32() / 1000000.0 })
@@ -611,11 +646,12 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             b.settle()
             b.wanted = .Open
         }
+        if !b.picked_file.is_empty() { path = std.mem.replace(mut b.picked_file, "") }
         if running && b.wanted != .Nothing {
             let wanted = b.wanted
             b.wanted = .Nothing
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
+            if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if wanted == .Boards { show_boards(mut b, home, mut session.fonts, place) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
                 // The board on screen and its file agree now.
                 kept = b.edits
                 kept_place = place

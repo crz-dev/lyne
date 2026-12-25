@@ -27,7 +27,9 @@ function Read-Message { $d = Wait-Dialog; if ($d -eq [IntPtr]::Zero) { return '(
 function Title { [Dlg]::Text($h) }
 function Get-Print { $b = [LyneProbe]::Grab($h); $s = [Text.StringBuilder]::new(); $n = 0
   for ($y = 80; $y -lt $b.Height - 90; $y += 3) { for ($x = 0; $x -lt $b.Width; $x += 3) { $g = $b.GetPixel($x, $y).G; if ($g -gt 150) { $n++; [void]$s.Append("$x,$y,$g;") } } }; $b.Dispose(); $script:lit = $n; $s.ToString() }
-function Names { (@(Get-ChildItem $data -Name | Sort-Object) -join ' ') }
+# Apart from the list of named boards.
+function Names { (@(Get-ChildItem $data -Name | ? { $_ -ne 'boards.txt' } | Sort-Object) -join ' ') }
+function Key($c) { Send 0x100 $c 0 0; Send 0x101 $c 0 0; Start-Sleep -Milliseconds 60 }
 try {
   $plan = "$mine\Plän 图.lyne"
   Open-App; Draw 200 200; Press 2; Answer $plan
@@ -42,6 +44,13 @@ try {
   Press 1; Answer $plan
   Check 'opening the named board shows its drawing' ((Get-Print) -eq $one -and (Title) -eq 'Plän 图 - lyne')
   Check "the board nothing was drawn on is gone ($(Names))" ((Names) -eq 'board.lyne current.txt')
+  # The finder: every board as a card, and a search that forgives accents.
+  Press 3; Start-Sleep -Milliseconds 700; [void](Get-Print); $cards = $lit; Key 0x27; Key 0x0D; Start-Sleep -Milliseconds 400
+  Check "all boards are shown, and the arrows and Enter open one" ($cards -gt 0 -and (Get-Print) -eq $two -and (Title) -eq 'lyne')
+  Press 3; Start-Sleep -Milliseconds 500; foreach ($c in 'plan'.ToCharArray()) { Send 0x102 ([int]$c) 0 0 }; Start-Sleep -Milliseconds 300; Key 0x0D; Start-Sleep -Milliseconds 400
+  Check "searching finds a board by its name ($(Title))" ((Get-Print) -eq $one -and (Title) -eq 'Plän 图 - lyne')
+  Press 3; Start-Sleep -Milliseconds 300; Key 0x1B
+  Check 'Esc goes back to the board' ((Get-Print) -eq $one)
   if ($Keep) { $b = [LyneProbe]::Grab($h); $b.Save($Keep); $b.Dispose() }
   $p.Kill(); $p.WaitForExit(); Open-App
   Check 'a new launch opens the board used last' ((Get-Print) -eq $one -and (Title) -eq 'Plän 图 - lyne')

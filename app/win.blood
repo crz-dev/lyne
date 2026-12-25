@@ -50,7 +50,16 @@ pub struct Metrics { w: u32 = 0, h: u32 = 0, x: i32 = 0, y: i32 = 0, step_x: i16
 @repr(C) @derive(Copy)
 pub struct Matrix { a: u16 = 0, xx: i16 = 1, b: u16 = 0, xy: i16 = 0, c: u16 = 0, yx: i16 = 0, d: u16 = 0, yy: i16 = 1 }
 
+/// SYSTEMTIME.
+@repr(C) @derive(Copy)
+pub struct Moment { year: u16 = 0, month: u16 = 0, weekday: u16 = 0, day: u16 = 0, hour: u16 = 0, minute: u16 = 0, second: u16 = 0, ms: u16 = 0 }
+
 pub extern service Sys {
+    /// Size, dates and kind of a file, as nine numbers. The last change is the sixth and seventh.
+    fn file_facts(path: u64, level: i32, @ptr mut out: [u32]) -> i32 = "GetFileAttributesExW";
+    fn moment(@ptr time: [u32], mut out: Moment) -> i32 = "FileTimeToSystemTime";
+    fn local(zone: u64, universal: Moment, mut out: Moment) -> i32 = "SystemTimeToTzSpecificLocalTime";
+    fn local_now(mut out: Moment) = "GetLocalTime";
     fn format(name: u64) -> u32 = "RegisterClipboardFormatW";
     fn command_line() -> u64 = "GetCommandLineW";
     fn full_path(path: u64, room: u32, out: u64, name: u64) -> u32 = "GetFullPathNameW";
@@ -68,6 +77,7 @@ pub extern service Sys {
     fn pen_history(id: u32, @ptr mut count: [u32], @ptr mut out: [Pen]) -> i32 = "GetPointerPenInfoHistory";
     fn glyph(dc: u64, code: u32, format: u32, mut m: Metrics, size: u32, @ptr mut out: [u8], turn: Matrix) -> u32 = "GetGlyphOutlineW";
     fn glyph_index(dc: u64, @ptr text: [u16], n: i32, @ptr mut out: [u16], flags: u32) -> u32 = "GetGlyphIndicesW";
+    fn font_data(dc: u64, table: u32, offset: u32, @ptr mut out: [u8], size: u32) -> u32 = "GetFontData";
     fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard";
     fn close_clipboard() -> i32 = "CloseClipboard";
     fn empty_clipboard() -> i32 = "EmptyClipboard";

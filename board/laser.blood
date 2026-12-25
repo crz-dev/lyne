@@ -1,0 +1,74 @@
+/// The laser: a line for pointing at things while explaining them. It fades away by itself, and is
+/// neither saved nor undone.
+namespace board
+
+/// A point of the laser's line, on the board. `age` is in milliseconds.
+@derive(Copy)
+priv struct Spark { x: f32, y: f32, age: f32 = 0.0, lift: bool = false }
+
+/// How long a point stays, in milliseconds.
+priv const GLOW: f32 = 900.0
+priv const LASER: u32 = 0xFFFF3B42
+
+/// The line's radius at a point of this age, in interface units.
+priv fn glow(age: f32) -> f32 {
+    let left = limit(1.0 - age / GLOW, 0.0, 1.0)
+    3.1 * left.sqrt()
+}
+
+/// The screen area around the points from `from` on.
+priv fn lit(b: Board, from: u64) -> Area {
+    let area = Area {}
+    for i in from..b.trail.len() { area = joined(area, around(to_screen(b, Pt { x: b.trail[i].x, y: b.trail[i].y }), 11.0 * b.k)) }
+    area
+}
+
+/// Takes the line to `at`, or starts a new one there.
+priv fn shine(mut b: Board, at: Pt, lift: bool) {
+    let n = b.trail.len()
+    if !lift && n > 0u64 && apart(at, Pt { x: b.trail[n - 1u64].x, y: b.trail[n - 1u64].y }) * scale(b) < 0.5 { return }
+    b.trail.push(Spark { x: at.x, y: at.y, lift })
+    let area = lit(b, if n > 0u64 && !lift { n - 1u64 } else { n })
+    touch(mut b, area)
+}
+
+/// Ages the line by `ms`. While the button is down, the point under the mouse stays bright.
+priv fn cool(mut b: Board, ms: f32) {
+    let area = lit(b, 0u64)
+    touch(mut b, area)
+    let n = b.trail.len()
+    let gone = 0u64
+    for i in 0..n {
+        if i + 1u64 == n && b.drag == .Laser { b.trail[i].age = 0.0 } else { b.trail[i].age += ms }
+        if b.trail[i].age >= GLOW && gone == i { gone = i + 1u64 }
+    }
+    if gone == 0u64 { return }
+    let left: Vec<Spark> = []
+    for i in gone..n { left.push(b.trail[i]) }
+    if left.len() > 0u64 { left[0].lift = true }
+    b.trail = left
+}
+
+/// Whether the laser's line is still fading.
+pub fn Board.glowing(b: Board) -> bool { b.trail.len() > 0u64 }
+
+priv fn add_laser(b: Board, a: Area, mut scene: ink.Scene) {
+    let n = b.trail.len()
+    if n == 0u64 { return }
+    let c = lit(b, 0u64)
+    if c.x1 < a.x0 || c.x0 > a.x1 || c.y1 < a.y0 || c.y0 > a.y1 { return }
+    // A wide glow, the line itself, and a bright core.
+    for coat in [(3.0f32, 0.16f32, LASER), (1.0f32, 0.95f32, LASER), (0.42f32, 0.7f32, 0xFFFF9C98u32)] {
+        let from = scene.segs.len()
+        for i in 0..n {
+            let q = b.trail[i]
+            let p = if q.lift { q } else { b.trail[i - 1u64] }
+            // The start of a line is drawn with the point after it.
+            if q.lift && i + 1u64 < n && !b.trail[i + 1u64].lift { continue }
+            let s = to_screen(b, Pt { x: p.x, y: p.y })
+            let z = to_screen(b, Pt { x: q.x, y: q.y })
+            scene.segs.push(ink.Seg { x0: s.x, y0: s.y, r0: glow(p.age) * coat.0 * b.k, x1: z.x, y1: z.y, r1: glow(q.age) * coat.0 * b.k })
+        }
+        mark(mut scene, from, coat.2, coat.1, false, c, false)
+    }
+}

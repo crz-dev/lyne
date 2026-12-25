@@ -1,0 +1,102 @@
+/// The list of all boards: those in lyne's own folder, and named ones wherever they are, which
+/// `boards.txt` keeps track of, one path on each line and the latest first.
+namespace lyne
+
+/// Adds a named board to the list, or moves it to the top.
+priv fn note_board(dir: str, path: str) needs { std.sys.Fs } {
+    if is_untitled(Home { dir: dir.clone(), path: "" }, path) || path.is_empty() { return }
+    let known = (try std.sys.Fs.read_text("${dir}\\boards.txt")).ok() ?? ""
+    let list = path.clone()
+    let n = 1u64
+    for line in known.lines() {
+        if line.is_empty() || same_path(line, path) || n >= 500u64 { continue }
+        list = "${list}\n${line}"
+        n += 1u64
+    }
+    if list != known { let _ = try std.sys.Fs.write_atomic("${dir}\\boards.txt", std.bytes.of_str(list)) }
+}
+
+/// When a file last changed, as Windows counts it. 0 if there is no such file.
+priv fn changed(path: str) -> (u64, str) needs { lyne.win.Sys, std.Unsafe } {
+    let facts: [u32; 9] = [0u32; 9]
+    let name = wide(path)
+    let found = lyne.win.Sys.file_facts(name, 0i32, mut facts) != 0i32
+    let _ = lyne.win.Sys.free(name)
+    if !found || (facts[0] & 16u32) != 0u32 { return (0u64, "") }
+    let at = lyne.win.Moment {}
+    let here = lyne.win.Moment {}
+    let now = lyne.win.Moment {}
+    let _ = lyne.win.Sys.moment([facts[5], facts[6]], mut at)
+    let _ = lyne.win.Sys.local(0u64, at, mut here)
+    lyne.win.Sys.local_now(mut now)
+    ((facts[6].to_u64() << 32u64) | facts[5].to_u64(), told(here, now))
+}
+
+/// Days since the year 0, for telling how far apart two dates are.
+priv fn day_number(m: lyne.win.Moment) -> i64 {
+    // Counting years from March puts the leap day last.
+    let late = if m.month > 2u16 { 0i64 } else { 1i64 }
+    let y = m.year.to_i64() - late
+    let mm = m.month.to_i64() + 12i64 * late - 3i64
+    365i64 * y + y / 4i64 - y / 100i64 + y / 400i64 + (153i64 * mm + 2i64) / 5i64 + m.day.to_i64()
+}
+
+priv fn told(at: lyne.win.Moment, now: lyne.win.Moment) -> str {
+    let ago = day_number(now) - day_number(at)
+    let minute = if at.minute < 10u16 { "0${at.minute}" } else { "${at.minute}" }
+    if ago == 0i64 { return "Today ${at.hour}:${minute}" }
+    if ago == 1i64 { return "Yesterday ${at.hour}:${minute}" }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let month = if at.month >= 1u16 && at.month <= 12u16 { months[at.month.to_u64() - 1u64].clone() } else { "" }
+    if at.year == now.year { "${at.day} ${month}" } else { "${at.day} ${month} ${at.year}" }
+}
+
+/// Shows every board there is: the one on screen first, then the others, latest first.
+priv fn show_boards(mut b: board.Board, home: Home, mut fonts: Fonts, place: board.Place) needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    // One named before there was a list isn't on it yet.
+    note_board(home.dir, home.path)
+    // So that its card shows it as it is now.
+    if home.safe { let _ = save(home, b, place) }
+    let paths: Vec<str> = []
+    for e in (try std.sys.Fs.list(home.dir)).ok() ?? [] {
+        let path = "${home.dir}\\${e.name}"
+        if is_untitled(home, path) { paths.push(path) }
+    }
+    for line in ((try std.sys.Fs.read_text("${home.dir}\\boards.txt")).ok() ?? "").lines() { if !line.is_empty() { paths.push(line.clone()) } }
+    let cards: Vec<board.Card> = [card_for(home, home.path, "")]
+    let times: Vec<u64> = [0xFFFFFFFFFFFFFFFFu64]
+    for path in paths {
+        let twice = false
+        for i in 0..cards.len() { if same_path(cards[i].path, path) { twice = true } }
+        if twice { continue }
+        let (time, when) = changed(path)
+        // Gone, or on a drive that isn't there. It stays on the list in case it comes back.
+        if time == 0u64 { continue }
+        let at = cards.len()
+        while at > 1u64 && times[at - 1u64] < time { at -= 1u64 }
+        let _ = try times.insert(at, time)
+        let _ = try cards.insert(at, card_for(home, path, when))
+    }
+    b.show_finder(move cards)
+    // Read or not, a card shows its name.
+    let known = Set.new<u32>()
+    let n = b.card_count()
+    for i in 0..n { for c in b.card_letters(i) { if known.insert(c) { teach(mut b, mut fonts, board.INTERFACE + c) } } }
+}
+
+priv fn card_for(home: Home, path: str, when: str) -> board.Card { board.Card { path: path.clone(), name: if is_untitled(home, path) { "" } else { name_of(path) }, when: when.clone() } }
+
+/// Reads the next board that has a card, for its picture and its words.
+priv fn read_card(mut b: board.Board, mut fonts: Fonts) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    let .Some(i) = b.next_card() else { return }
+    let found: Option<board.Board> = .None
+    if (try std.sys.Fs.read(b.card_path(i))).ok() is .Some(bytes) {
+        if board.decode(bytes, b.k) is .Some(saved) {
+            let c = saved.board
+            read_photos(mut c)
+            found = .Some(c)
+        }
+    }
+    b.fill_card(i, move found)
+    for c in b.card_letters(i) { teach(mut b, mut fonts, board.INTERFACE + c) }
+}

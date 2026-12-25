@@ -1,0 +1,252 @@
+namespace board
+
+priv fn a_photo(mut b: Board, w: u64, h: u64) { b.add_photo(a_file(60u64), picture(w, h), w, h, .None) }
+
+test "post-its: a click is enough, words shrink to fit, colours are their own" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        b.key(0x4Eu64, false, false)
+        assert b.tool == Tool.Draw { kind: Kind.Note } && stale(mut b, mut px) == 0u64
+        // Its own colours are on offer, and yellow comes first.
+        assert is_active(b, INKS + 4u64) && button(b, LINES).x1 == 0.0 && button(b, FILLS).x1 == 0.0
+        click(mut b, at(400.0, 300.0))
+        assert b.shapes.len() == 1u64 && b.shapes[0].kind == .Note && b.typing()
+        assert b.shapes[0].a.x == 310.0 && b.shapes[0].z.y == 390.0
+        assert stale(mut b, mut px) == 0u64
+        // Its paper covers what is behind it.
+        assert px[230u64 * 1000u64 + 330u64] == NOTES[4]
+        for _ in 0..40u64 {
+            write(mut b, "words ")
+            assert stale(mut b, mut px) == 0u64
+        }
+        let s = b.shapes[0].clone()
+        assert s.fit < s.font * 0.8 && s.fit > 5.0
+        let room = page(s.kind, s.a, s.z)
+        for i in 0..s.letters.len() { assert s.letters[i].y > room.y0 && s.letters[i].y < room.y1 && s.letters[i].x > room.x0 - 0.1 }
+        press(mut b, INKS + 6u64)
+        b.key(0x1Bu64, false, false)
+        assert b.shapes[0].style.color == 6u32 && b.note_color == 6u32 && b.style.color == 0u32
+        assert stale(mut b, mut px) == 0u64
+        // Turning, sizing and dragging one.
+        let grip = corners(picked_frame(b), 0.0)[2]
+        drag(mut b, grip, at(grip.x + 80.0, grip.y - 60.0))
+        assert stale(mut b, mut px) == 0u64
+        let knob = turn_handle(b)
+        drag(mut b, knob, at(knob.x + 60.0, knob.y + 30.0))
+        assert b.shapes[0].turn > 0.2 && stale(mut b, mut px) == 0u64
+        draw(mut b, .Arrow, at(100.0, 200.0), middle(box_of(b.shapes[0])))
+        assert b.shapes[1].to.id == b.shapes[0].id && stale(mut b, mut px) == 0u64
+        choose(mut b, .Select)
+        b.moved(at(500.0, 300.0))
+        for _ in 0..6u64 { b.undo(); assert stale(mut b, mut px) == 0u64 }
+        assert b.shapes.len() == 0u64
+        for _ in 0..6u64 { b.redo(); assert stale(mut b, mut px) == 0u64 }
+        assert b.shapes.len() == 2u64
+        // One dragged to size starts typing too.
+        draw(mut b, .Note, at(600.0, 400.0), at(700.0, 480.0))
+        assert b.typing() && b.shapes[2].z.x == 700.0 && b.shapes[2].style.color == 6u32
+    }
+}
+
+test "what is locked stays as it is until it is unlocked" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        a_photo(mut b, 300u64, 200u64)
+        let p = at(500.0, 320.0)
+        b.key(0x4Cu64, true, false)
+        assert b.shapes[0].locked && is_held(b) && stale(mut b, mut px) == 0u64
+        assert button(b, LOCK).x1 > 0.0 && button(b, DELETE).x1 == 0.0
+        let was = drawn(b)
+        // Nothing reaches it.
+        drag(mut b, p, at(560.0, 380.0))
+        assert stale(mut b, mut px) == 0u64
+        b.key(0x41u64, true, false)
+        assert picked_count(b) == 0u64
+        drag(mut b, at(200.0, 100.0), at(900.0, 600.0))
+        assert picked_count(b) == 0u64
+        choose(mut b, .Eraser)
+        drag(mut b, at(400.0, 300.0), at(600.0, 330.0))
+        choose(mut b, .Select)
+        click(mut b, p)
+        assert picked_count(b) == 1u64
+        for key in [0x2Eu64, 0x25u64, 0xDBu64, 0x0Du64, 0x43u64] { b.key(key, false, false) }
+        press(mut b, INKS + 3u64)
+        drag(mut b, corners(picked_frame(b), 0.0)[2], at(900.0, 600.0))
+        assert drawn(b) == was && b.shapes.len() == 1u64
+        // Drawing on it, and picking that, works as if it were paper.
+        draw(mut b, .Rect, at(420.0, 260.0), at(520.0, 340.0))
+        drag(mut b, at(420.0, 300.0), at(450.0, 300.0))
+        assert b.shapes[1].a.x == 450.0 && !b.shapes[0].on && stale(mut b, mut px) == 0u64
+        b.double(at(620.0, 400.0))
+        write(mut b, "x")
+        b.key(0x1Bu64, false, false)
+        assert b.shapes.len() == 3u64
+        // A copy is free, the lock itself can be undone, and unlocking works.
+        click(mut b, at(360.0, 400.0))
+        assert b.shapes[0].on
+        b.key(0x44u64, true, false)
+        assert !b.shapes[3].locked && b.shapes[3].on && b.shapes[0].locked
+        b.key(0x1Bu64, false, false)
+        click(mut b, at(352.0, 222.0))
+        press(mut b, LOCK)
+        assert !b.shapes[0].locked && stale(mut b, mut px) == 0u64
+        for _ in 0..12u64 { b.undo(); assert stale(mut b, mut px) == 0u64 }
+        for _ in 0..12u64 { b.redo(); assert stale(mut b, mut px) == 0u64 }
+        assert !b.shapes[0].locked
+    }
+}
+
+test "cropping keeps the photo where it is, in whole pixels, and loses nothing" {
+    provide { std.tasks.PoolTasks } {
+        for turn in [0.0f32, 0.6] {
+            let b = fresh()
+            let px = Vec.filled<u32>(640000u64, 0u32)
+            a_photo(mut b, 300u64, 200u64)
+            b.shapes[0].turn = turn
+            build(mut b.shapes[0], b.glyphs)
+            b.touch_all()
+            let _ = b.paint(mut px)
+            let before = px.clone()
+            let first = whole(b.shapes[0])
+            b.double(at(500.0, 320.0))
+            assert b.cropping == b.shapes[0].id && stale(mut b, mut px) == 0u64
+            for (corner, dx, dy) in [(0u64, 60.4f32, 40.2f32), (2u64, -50.0f32, -30.7f32), (1u64, -20.0f32, 11.0f32)] {
+                let g = corners(screen_area(b, box_of(b.shapes[0])), turn)[corner]
+                b.down(g, false)
+                assert b.drag is .Crop { .. }
+                let to = turned(at(dx, dy), Pt {}, turn)
+                for i in 1..=5u64 {
+                    b.moved(at(g.x + to.x * i.to_f32() / 5.0, g.y + to.y * i.to_f32() / 5.0))
+                    assert stale(mut b, mut px) == 0u64
+                }
+                b.up()
+                assert stale(mut b, mut px) == 0u64
+            }
+            let s = b.shapes[0].clone()
+            for v in [s.crop.x0 * 300.0, s.crop.x1 * 300.0, s.crop.y0 * 200.0, s.crop.y1 * 200.0] { assert (v - std.f32.round(v)).abs() < 0.001 }
+            assert near(s.crop.x0 * 300.0, 60.0) && near(s.crop.x1 * 300.0, 230.0) && near(s.crop.y0 * 200.0, 51.0)
+            let still = whole(s)
+            assert near(still.a.x, first.a.x) && near(still.a.y, first.a.y) && near(still.z.x, first.z.x) && near(still.z.y, first.z.y)
+            // Dragging the middle shows another part of the same size.
+            let m = to_screen(b, middle(box_of(s)))
+            drag(mut b, m, at(m.x - 500.0, m.y))
+            assert b.shapes[0].crop.x0 >= 0.0 && near(b.shapes[0].crop.x1 - b.shapes[0].crop.x0, s.crop.x1 - s.crop.x0) && stale(mut b, mut px) == 0u64
+            b.undo()
+            assert b.cropping == 0u32 && stale(mut b, mut px) == 0u64
+            // What is left looks exactly as it did.
+            unpick(mut b)
+            let _ = b.paint(mut px)
+            if turn == 0.0 {
+                for y in 285..330u64 { for x in 420..570u64 { assert px[y * 1000u64 + x] == before[y * 1000u64 + x] } }
+                assert px[285u64 * 1000u64 + 380u64] != before[285u64 * 1000u64 + 380u64]
+            }
+            // The rest is still there to bring back.
+            click(mut b, m)
+            b.key(0x43u64, false, false)
+            let g = corners(screen_area(b, box_of(b.shapes[0])), turn)
+            for i in 0..2u64 {
+                let c = corners(screen_area(b, box_of(b.shapes[0])), turn)[i * 2u64]
+                let w = corners(screen_area(b, box_of(first)), turn)[i * 2u64]
+                drag(mut b, c, w)
+            }
+            assert near(b.shapes[0].crop.x0, 0.0) && near(b.shapes[0].crop.x1, 1.0) && near(b.shapes[0].crop.y1, 1.0)
+            b.key(0x0Du64, false, false)
+            assert b.cropping == 0u32 && stale(mut b, mut px) == 0u64
+        }
+    }
+}
+
+test "the laser fades away, leaving nothing behind" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(200.0, 200.0), at(400.0, 300.0))
+        b.key(0x4Bu64, false, false)
+        let _ = b.paint(mut px)
+        let before = px.clone()
+        let edits = b.edits
+        b.down(at(150.0, 180.0), false)
+        for i in 1..30u64 {
+            b.moved(at(150.0 + i.to_f32() * 12.0, 180.0 + (i % 5u64).to_f32() * 9.0))
+            b.step(16.0)
+            assert stale(mut b, mut px) == 0u64
+        }
+        // Holding still keeps a dot under the mouse.
+        for _ in 0..100u64 { b.step(16.0) }
+        assert b.trail.len() == 1u64 && b.gliding() && stale(mut b, mut px) == 0u64
+        b.moved(at(300.0, 400.0))
+        b.up()
+        b.down(at(600.0, 400.0), false)
+        b.moved(at(650.0, 420.0))
+        b.up()
+        for _ in 0..70u64 {
+            b.step(16.0)
+            assert stale(mut b, mut px) == 0u64
+        }
+        assert !b.gliding() && b.trail.len() == 0u64 && b.edits == edits && b.shapes.len() == 1u64
+        assert px == before
+        b.down(at(600.0, 400.0), false)
+        b.moved(at(650.0, 420.0))
+        b.key(0x1Bu64, false, false)
+        assert !b.gliding() && stale(mut b, mut px) == 0u64
+    }
+}
+
+test "emoji: each colour is drawn, joiners take no room and are stepped over" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        let box = [at(0.1, -0.9), at(1.1, -0.9), at(1.1, 0.1), at(0.1, 0.1), at(0.4, -0.6), at(0.8, -0.6), at(0.8, -0.2), at(0.4, -0.2)]
+        b.glyphs.insert(0x1F600u32, Glyph { wide: 1.2, pts: box.to_vec(), ends: [4u32, 8u32].to_vec(), coats: [Coat { end: 1, ink: 0xFFFFCC00 }, Coat { end: 2, ink: 0 }].to_vec() })
+        b.style.size = 2u32
+        choose(mut b, .Select)
+        b.double(at(500.0, 300.0))
+        b.type_text([0x1F600u32, 0xFE0Fu32, 0x41u32])
+        assert stale(mut b, mut px) == 0u64
+        let s = b.shapes[0].clone()
+        let l = to_screen(b, at(s.letters[0].x, s.letters[0].y))
+        let row = (l.y - 0.75 * 42.0).to_u64() * 1000u64
+        let mid = (l.y - 0.4 * 42.0).to_u64() * 1000u64
+        assert px[row + (l.x + 0.2 * 42.0).to_u64()] == 0xFFFFCC00u32 && px[mid + (l.x + 0.6 * 42.0).to_u64()] == DARK_INKS[0]
+        assert s.letters[1].x == s.letters[2].x
+        // Left past the letter and past the whole emoji, then delete it whole.
+        b.key(0x25u64, false, false)
+        assert b.caret == 2u64
+        b.key(0x25u64, false, false)
+        assert b.caret == 0u64
+        b.key(0x27u64, false, false)
+        assert b.caret == 2u64
+        b.key(0x08u64, false, false)
+        assert b.shapes[0].text == [0x41u32].to_vec()
+        // Clicking just right of it lands behind the joiner.
+        b.type_text([0x1F600u32, 0xFE0Fu32])
+        assert nearest_letter(b, 0u64, at(b.shapes[0].letters[1].x, b.shapes[0].letters[1].y)) == 2u64
+    }
+}
+
+test "everything new is saved and comes back" {
+    let b = fresh()
+    a_photo(mut b, 300u64, 200u64)
+    show_part(mut b.shapes[0], Area { x0: 0.25, y0: 0.1, x1: 0.75, y1: 0.9 })
+    build(mut b.shapes[0], b.glyphs)
+    b.key(0x4Cu64, true, false)
+    b.glyphs.insert(0x1F600u32, Glyph { wide: 1.2, pts: [at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0)].to_vec(), ends: [3u32].to_vec(), coats: [Coat { end: 1, ink: 0xFF123456 }].to_vec() })
+    use_tool(mut b, .Note)
+    press(mut b, INKS + 2u64)
+    click(mut b, at(300.0, 300.0))
+    b.type_text([0x1F600u32, 0x42u32])
+    b.key(0x1Bu64, false, false)
+    choose(mut b, .Laser)
+    let bytes = encode(b, Place {})
+    let .Some(back) = decode(bytes.view_of(), 1.0) else { assert false; return }
+    let c = back.board
+    assert c.tool == .Laser && c.note_color == 2u32 && c.shapes[0].locked && !c.shapes[1].locked
+    assert c.shapes[0].crop.x0 == 0.25 && c.shapes[0].crop.y1 == 0.9 && c.shapes[1].style.color == 2u32
+    let .Some(g) = c.glyphs.get_view(0x1F600u32) else { assert false; return }
+    assert g.coats.len() == 1u64 && g.coats[0].ink == 0xFF123456u32
+    let again = encode(c, Place {})
+    assert again.len() == bytes.len()
+    for i in 0..bytes.len() { assert again.view_of()[i] == bytes.view_of()[i] }
+}

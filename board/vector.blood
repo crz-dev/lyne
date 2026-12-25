@@ -1,0 +1,475 @@
+/// The board as shapes instead of pixels: SVG for browsers and drawing programs, PDF for printing.
+/// Both are made from the very scene that is painted on screen, so they look the same as it does.
+/// Letters go in as outlines, so no fonts are needed to show them.
+namespace board
+
+/// One area in one colour, made of the closed lines `from..to`, or a photo.
+priv struct Piece { ink: u32 = 0, alpha: f32 = 1.0, from: u64 = 0, to: u64 = 0, photo: Option<ink.Print> = .None }
+
+/// Sizes and points are in board units. `ends` holds where each closed line in `pts` stops.
+priv struct Drawing { w: f32, h: f32, paper: u32, pieces: Vec<Piece> = [], pts: Vec<Pt> = [], ends: Vec<u64> = [] }
+
+/// How much finer than board units the scene is laid out.
+priv const FINER: f32 = 4.0
+
+priv fn drawing_of(shot: Board) -> Drawing {
+    let scene = compose(shot, Area { x0: 0.0, y0: 0.0, x1: shot.w, y1: shot.h }, true)
+    let out = Drawing { w: shot.w / FINER, h: shot.h / FINER, paper: scene.paper }
+    for i in 0..scene.under.len() {
+        let m = scene.under[i]
+        let from = out.ends.len()
+        if m.print != 0u64 {
+            out.pieces.push(Piece { alpha: m.alpha, photo: .Some(scene.prints[m.print - 1u64]) })
+            continue
+        }
+        if m.fill { add_rings(scene.segs, m, mut out) } else { add_strokes(scene.segs, m, mut out) }
+        for j in (if from > 0u64 { out.ends[from - 1u64] } else { 0u64 })..out.pts.len() { out.pts[j] = Pt { x: out.pts[j].x / FINER, y: out.pts[j].y / FINER } }
+        if out.ends.len() > from { out.pieces.push(Piece { ink: m.ink, alpha: m.alpha, from, to: out.ends.len() }) }
+    }
+    out
+}
+
+/// The edges of a filled mark, joined up into closed lines again.
+priv fn add_rings(segs: Vec<ink.Seg>, m: ink.Mark, mut out: Drawing) {
+    for i in m.from..m.to {
+        let s = segs[i]
+        out.pts.push(Pt { x: s.x0, y: s.y0 })
+        if i + 1u64 == m.to || segs[i + 1u64].x0 != s.x1 || segs[i + 1u64].y0 != s.y1 { out.ends.push(out.pts.len()) }
+    }
+}
+
+/// The area a stroke covers. It is cut into runs where it turns so sharply that its inner side
+/// would fold over. All closed lines go round the same way, so those that overlap add up.
+priv fn add_strokes(segs: Vec<ink.Seg>, m: ink.Mark, mut out: Drawing) {
+    let line: Vec<Node> = []
+    for i in m.from..m.to {
+        let s = segs[i]
+        let joined = line.len() > 0u64 && line[line.len() - 1u64].x == s.x0 && line[line.len() - 1u64].y == s.y0
+        if joined && line.len() > 1u64 { joined = !folds(line[line.len() - 2u64], line[line.len() - 1u64], Node { x: s.x1, y: s.y1, r: s.r1 }) }
+        if !joined {
+            add_run(line, mut out)
+            line.clear()
+            line.push(Node { x: s.x0, y: s.y0, r: s.r0 })
+        }
+        if s.x1 != s.x0 || s.y1 != s.y0 { line.push(Node { x: s.x1, y: s.y1, r: s.r1 }) }
+    }
+    add_run(line, mut out)
+}
+
+/// Half the bend at `q`, as a tangent.
+priv fn half_bend(p: Node, q: Node, r: Node) -> f32 {
+    let ax = q.x - p.x
+    let ay = q.y - p.y
+    let bx = r.x - q.x
+    let by = r.y - q.y
+    let size = ((ax * ax + ay * ay) * (bx * bx + by * by)).sqrt()
+    if size <= 0.0 { return 9.0 }
+    let cos = (ax * bx + ay * by) / size
+    if cos < -0.99 { 9.0 } else { high((1.0 - cos) / (1.0 + cos), 0.0).sqrt() }
+}
+
+priv fn folds(p: Node, q: Node, r: Node) -> bool {
+    let bend = half_bend(p, q, r)
+    let shortest = low(apart(Pt { x: p.x, y: p.y }, Pt { x: q.x, y: q.y }), apart(Pt { x: q.x, y: q.y }, Pt { x: r.x, y: r.y }))
+    bend > 0.5 || bend * q.r > shortest * 0.45
+}
+
+/// Half a circle around `n`, or a whole one, starting in the direction (`dx`, `dy`).
+priv fn add_cap(n: Node, dx: f32, dy: f32, whole: bool, mut out: Drawing) {
+    let steps = limit(n.r.sqrt() * 2.2 + 2.0, 4.0, 14.0).ceil().to_u64()
+    let last = if whole { steps * 2u64 - 1u64 } else { steps }
+    for i in 0..=last {
+        let t = i.to_f32() / steps.to_f32() * 3.14159265
+        let cos = std.f32.cos(t)
+        let sin = std.f32.sin(t)
+        out.pts.push(Pt { x: n.x + (dx * cos - dy * sin) * n.r, y: n.y + (dx * sin + dy * cos) * n.r })
+    }
+}
+
+/// Adds the outline of one run: along one side, round the end, back along the other.
+priv fn add_run(line: Vec<Node>, mut out: Drawing) {
+    let n = line.len()
+    if n == 0u64 { return }
+    if n == 1u64 {
+        add_cap(line[0], 1.0, 0.0, true, mut out)
+        out.ends.push(out.pts.len())
+        return
+    }
+    // For each point, the way across the line there, long enough for a mitred corner.
+    let across: Vec<Pt> = []
+    for i in 0..n {
+        let p = line[if i > 0u64 { i - 1u64 } else { 0u64 }]
+        let q = line[if i > 0u64 { i } else { 1u64 }]
+        let len = high(apart(Pt { x: p.x, y: p.y }, Pt { x: q.x, y: q.y }), 1.0e-6)
+        let v = Pt { x: (q.y - p.y) / len, y: -(q.x - p.x) / len }
+        if i > 0u64 && i + 1u64 < n {
+            let r = line[i + 1u64]
+            let next = high(apart(Pt { x: q.x, y: q.y }, Pt { x: r.x, y: r.y }), 1.0e-6)
+            let w = Pt { x: v.x + (r.y - q.y) / next, y: v.y - (r.x - q.x) / next }
+            // The two are each 1 long, so this is their mean divided by the cosine of half the bend.
+            let size = high((w.x * w.x + w.y * w.y) * 0.5, 0.01)
+            v = Pt { x: w.x / size, y: w.y / size }
+        }
+        across.push(v)
+    }
+    for i in 0..n - 1u64 { out.pts.push(Pt { x: line[i].x + across[i].x * line[i].r, y: line[i].y + across[i].y * line[i].r }) }
+    add_cap(line[n - 1u64], across[n - 1u64].x, across[n - 1u64].y, false, mut out)
+    let i = n - 1u64
+    while i > 1u64 {
+        i -= 1u64
+        out.pts.push(Pt { x: line[i].x - across[i].x * line[i].r, y: line[i].y - across[i].y * line[i].r })
+    }
+    add_cap(line[0], -across[0].x, -across[0].y, false, mut out)
+    out.ends.push(out.pts.len())
+}
+
+// ---- Photos ----
+
+/// Where the point (`u`, `v`) of a photo lands, in board units.
+priv fn landed(p: ink.Print, u: f32, v: f32) -> Pt {
+    let size = p.ux * p.vy - p.uy * p.vx
+    let a = u - p.u
+    let b = v - p.v
+    Pt { x: (a * p.vy - b * p.uy) / size / FINER, y: (b * p.ux - a * p.vx) / size / FINER }
+}
+
+/// What a JPEG says about itself: its size, how many colours it has, and whether the camera was
+/// held upright. `.None` if it isn't one.
+priv struct Jpeg { w: u32 = 0, h: u32 = 0, parts: u8 = 0, upright: bool = true }
+
+priv fn two(v: [u8], at: u64, little: bool) -> u32 {
+    if at + 2u64 > v.len() { return 0u32 }
+    if little { v[at].to_u32() | (v[at + 1u64].to_u32() << 8u32) } else { (v[at].to_u32() << 8u32) | v[at + 1u64].to_u32() }
+}
+
+priv fn jpeg_of(v: [u8]) -> Option<Jpeg> {
+    if v.len() < 4u64 || v[0] != 0xFFu8 || v[1] != 0xD8u8 { return .None }
+    let out = Jpeg {}
+    let at = 2u64
+    while at + 4u64 <= v.len() && v[at] == 0xFFu8 {
+        let kind = v[at + 1u64]
+        if kind == 0xFFu8 {
+            at += 1u64
+            continue
+        }
+        let size = two(v, at + 2u64, false).to_u64()
+        if size < 2u64 || at + 2u64 + size > v.len() { return .None }
+        let start = at + 4u64
+        // Exif: the way it was held is entry 0x0112 of its first list.
+        if kind == 0xE1u8 && size > 16u64 && v[start] == 0x45u8 && v[start + 1u64] == 0x78u8 {
+            let tiff = start + 6u64
+            let little = v[tiff] == 0x49u8
+            let list = tiff + (if little { two(v, tiff + 4u64, true) } else { two(v, tiff + 6u64, false) }).to_u64()
+            for i in 0..two(v, list, little).to_u64() {
+                let entry = list + 2u64 + i * 12u64
+                if two(v, entry, little) == 0x0112u32 && two(v, entry + 8u64, little) > 1u32 { out.upright = false }
+            }
+        }
+        if kind >= 0xC0u8 && kind <= 0xCFu8 && kind != 0xC4u8 && kind != 0xC8u8 && kind != 0xCCu8 && size > 7u64 {
+            out.h = two(v, start + 1u64, false)
+            out.w = two(v, start + 3u64, false)
+            out.parts = v[start + 5u64]
+            return if out.w > 0u32 && out.h > 0u32 { .Some(out) } else { .None }
+        }
+        at += 2u64 + size
+    }
+    .None
+}
+
+// ---- Writing ----
+
+priv fn put(mut out: Vec<u8>, s: str) { for i in 0..s.len() { out.push(s.byte(i)) } }
+
+/// Writes `n` hundredths, as short as can be.
+priv fn put_hundredths(mut out: Vec<u8>, n: i64) {
+    if n < 0i64 { out.push(0x2Du8) }
+    let v = (if n < 0i64 { -n } else { n }).to_u64()
+    put(mut out, "${v / 100u64}")
+    let rest = v % 100u64
+    if rest == 0u64 { return }
+    out.push(0x2Eu8)
+    out.push(0x30u8 + (rest / 10u64).to_u8())
+    if rest % 10u64 != 0u64 { out.push(0x30u8 + (rest % 10u64).to_u8()) }
+}
+priv fn hundredths(v: f32) -> i64 { std.f32.round(limit(v, -1.0e7, 1.0e7) * 100.0).to_i64() }
+priv fn put_num(mut out: Vec<u8>, v: f32) {
+    put_hundredths(mut out, hundredths(v))
+    out.push(0x20u8)
+}
+
+/// Writes a number that may be tiny, with six digits behind the point.
+priv fn put_fine(mut out: Vec<u8>, v: f32) {
+    let n = std.f64.round(limit(v, -1.0e7, 1.0e7).to_f64() * 1000000.0f64).to_i64()
+    if n < 0i64 { out.push(0x2Du8) }
+    let u = (if n < 0i64 { -n } else { n }).to_u64()
+    put(mut out, "${u / 1000000u64}.")
+    let by = 100000u64
+    while by > 0u64 {
+        out.push(0x30u8 + (u / by % 10u64).to_u8())
+        by /= 10u64
+    }
+    out.push(0x20u8)
+}
+
+priv fn put_hex(mut out: Vec<u8>, colour: u32) {
+    out.push(0x23u8)
+    for shift in [20u32, 16u32, 12u32, 8u32, 4u32, 0u32] {
+        let d = ((colour >> shift) & 15u32).to_u8()
+        out.push(if d < 10u8 { 0x30u8 + d } else { 0x57u8 + d })
+    }
+}
+
+/// What is picked, or the whole board when nothing is, as an SVG file. `.None` for an empty board.
+pub fn Board.svg(mut b: Board) -> Option<Vec<u8>> {
+    let .Some(shot) = posed(mut b, FINER) else { return .None }
+    let d = drawing_of(shot)
+    let out: Vec<u8> = []
+    put(mut out, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"")
+    put_hundredths(mut out, hundredths(d.w))
+    put(mut out, "\" height=\"")
+    put_hundredths(mut out, hundredths(d.h))
+    put(mut out, "\" viewBox=\"0 0 ")
+    put_num(mut out, d.w)
+    put_hundredths(mut out, hundredths(d.h))
+    put(mut out, "\">\n<rect width=\"100%\" height=\"100%\" fill=\"")
+    put_hex(mut out, d.paper)
+    put(mut out, "\"/>\n")
+    for i in 0..d.pieces.len() {
+        let piece = d.pieces[i]
+        if piece.photo is .Some(p) {
+            let id = shot.photos[p.image].bytes
+            put_svg_photo(mut out, p, piece.alpha, i, id, shot.images[p.image])
+            continue
+        }
+        put(mut out, "<path fill=\"")
+        put_hex(mut out, piece.ink)
+        if piece.alpha < 0.999 {
+            put(mut out, "\" fill-opacity=\"")
+            put_fine(mut out, piece.alpha)
+        }
+        put(mut out, "\" d=\"")
+        for e in piece.from..piece.to {
+            let start = if e > 0u64 { d.ends[e - 1u64] } else { 0u64 }
+            // Each point counts from the one before, which keeps the numbers short.
+            let x = 0i64
+            let y = 0i64
+            for j in start..d.ends[e] {
+                let nx = hundredths(d.pts[j].x)
+                let ny = hundredths(d.pts[j].y)
+                if j == start { out.push(0x4Du8) } else {
+                    if nx == x && ny == y { continue }
+                    out.push(0x6Cu8)
+                }
+                put_hundredths(mut out, nx - x)
+                out.push(0x20u8)
+                put_hundredths(mut out, ny - y)
+                x = nx
+                y = ny
+            }
+            out.push(0x7Au8)
+        }
+        put(mut out, "\"/>\n")
+    }
+    put(mut out, "</svg>\n")
+    unposed(mut b, move shot)
+    .Some(out)
+}
+
+priv fn put_svg_photo(mut out: Vec<u8>, p: ink.Print, alpha: f32, n: u64, bytes: Vec<u8>, image: ink.Image) {
+    let full = image.levels[0]
+    let part = p.u0 > 0.0 || p.v0 > 0.0 || p.u1 < 1.0 || p.v1 < 1.0
+    if part {
+        put(mut out, "<clipPath id=\"part${n}\"><path d=\"M")
+        for c in [(p.u0, p.v0), (p.u1, p.v0), (p.u1, p.v1), (p.u0, p.v1)] {
+            let q = landed(p, c.0, c.1)
+            put_num(mut out, q.x)
+            put_num(mut out, q.y)
+        }
+        put(mut out, "z\"/></clipPath>\n<g clip-path=\"url(#part${n})\">")
+    }
+    let o = landed(p, 0.0, 0.0)
+    let u = landed(p, 1.0, 0.0)
+    let v = landed(p, 0.0, 1.0)
+    let w = full.w.to_f32()
+    let h = full.h.to_f32()
+    put(mut out, "<image width=\"${full.w}\" height=\"${full.h}\" preserveAspectRatio=\"none\" transform=\"matrix(")
+    for m in [(u.x - o.x) / w, (u.y - o.y) / w, (v.x - o.x) / h, (v.y - o.y) / h, o.x, o.y] { put_fine(mut out, m) }
+    if alpha < 0.999 {
+        put(mut out, ")\" opacity=\"")
+        put_fine(mut out, alpha)
+        put(mut out, "\" xlink:href=\"data:image/")
+    } else {
+        put(mut out, ")\" xlink:href=\"data:image/")
+    }
+    // The file itself where every program can show it, and otherwise its pixels as a PNG.
+    let whole = if jpeg_of(bytes) is .Some(j) { j.upright } else { false }
+    let png = bytes.len() > 8u64 && bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4Eu8 && bytes[3] == 0x47u8
+    put(mut out, if whole { "jpeg;base64," } else { "png;base64," })
+    if whole || png { put_base64(mut out, bytes) } else { put_base64(mut out, ink.clear_png(full.px, full.w)) }
+    put(mut out, "\"/>")
+    if part { put(mut out, "</g>") }
+    out.push(0x0Au8)
+}
+
+priv fn put_base64(mut out: Vec<u8>, bytes: Vec<u8>) {
+    let digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let i = 0u64
+    while i < bytes.len() {
+        let left = bytes.len() - i
+        let v = (bytes[i].to_u64() << 16u64) | (if left > 1u64 { bytes[i + 1u64].to_u64() << 8u64 } else { 0u64 }) | (if left > 2u64 { bytes[i + 2u64].to_u64() } else { 0u64 })
+        out.push(digits.byte(v >> 18u64))
+        out.push(digits.byte((v >> 12u64) & 63u64))
+        out.push(if left > 1u64 { digits.byte((v >> 6u64) & 63u64) } else { 0x3Du8 })
+        out.push(if left > 2u64 { digits.byte(v & 63u64) } else { 0x3Du8 })
+        i += 3u64
+    }
+}
+
+// ---- PDF ----
+
+/// A PDF being written, and where each of its numbered objects starts.
+priv struct Pdf { out: Vec<u8> = [], starts: Vec<u64> = [] }
+
+/// Starts the next object, whose number is how many there are by then.
+priv fn object(mut f: Pdf) {
+    f.starts.push(f.out.len())
+    put(mut f.out, "${f.starts.len()} 0 obj\n")
+}
+
+/// Writes an object made of `head`, the inside of its dictionary, and `data`.
+priv fn stream(mut f: Pdf, head: str, data: [u8]) {
+    object(mut f)
+    put(mut f.out, "<<${head}/Length ${data.len()}>>\nstream\n")
+    for i in 0..data.len() { f.out.push(data[i]) }
+    put(mut f.out, "\nendstream\nendobj\n")
+}
+
+/// The same as `svg`, as a PDF file with a single page.
+pub fn Board.pdf(mut b: Board) -> Option<Vec<u8>> {
+    let .Some(shot) = posed(mut b, FINER) else { return .None }
+    let d = drawing_of(shot)
+    // 72 points to the inch against 96 units, and no page may be longer than 14,400 points.
+    let scale = low(0.75, 14400.0 / high(d.w, d.h))
+    let f = Pdf {}
+    put(mut f.out, "%PDF-1.7\n%")
+    for v in [0xE2u8, 0xE3u8, 0xCFu8, 0xD3u8, 0x0Au8] { f.out.push(v) }
+    // Objects 1 to 4: the catalogue, the pages, the page, and what the page uses, written last.
+    for _ in 0..4u64 { f.starts.push(0u64) }
+    let page: Vec<u8> = []
+    put_fine(mut page, scale)
+    put(mut page, "0 0 ")
+    put_fine(mut page, -scale)
+    put(mut page, "0 ")
+    put_num(mut page, d.h * scale)
+    put(mut page, "cm\n")
+    put_colour(mut page, d.paper)
+    put(mut page, "0 0 ")
+    put_num(mut page, d.w)
+    put_num(mut page, d.h)
+    put(mut page, "re f\n")
+    let shades: Vec<u64> = []
+    let names = ""
+    let done = Map.new<u64, u64>()
+    for i in 0..d.pieces.len() {
+        let piece = d.pieces[i]
+        let shade = (piece.alpha * 1000.0 + 0.5).to_u64()
+        if !shades.contains(shade) { shades.push(shade) }
+        put(mut page, "/G${shade} gs\n")
+        if piece.photo is .Some(p) {
+            let known = if done.get_view(p.image) is .Some(n) { n.to_owned() } else { 0u64 }
+            if known == 0u64 {
+                known = pdf_photo(mut f, shot.photos[p.image].bytes, shot.images[p.image])
+                done.insert(p.image, known)
+                names = "${names}/P${known} ${known} 0 R"
+            }
+            put(mut page, "q ")
+            let first = true
+            for c in [(p.u0, p.v0), (p.u1, p.v0), (p.u1, p.v1), (p.u0, p.v1)] {
+                let q = landed(p, c.0, c.1)
+                put_num(mut page, q.x)
+                put_num(mut page, q.y)
+                put(mut page, if first { "m " } else { "l " })
+                first = false
+            }
+            put(mut page, "h W n\n")
+            // A picture in a PDF fills the unit square, standing on its bottom edge.
+            let o = landed(p, 0.0, 0.0)
+            let u = landed(p, 1.0, 0.0)
+            let v = landed(p, 0.0, 1.0)
+            for m in [u.x - o.x, u.y - o.y, o.x - v.x, o.y - v.y, v.x, v.y] { put_fine(mut page, m) }
+            put(mut page, "cm /P${known} Do Q\n")
+            continue
+        }
+        put_colour(mut page, piece.ink)
+        for e in piece.from..piece.to {
+            let start = if e > 0u64 { d.ends[e - 1u64] } else { 0u64 }
+            for j in start..d.ends[e] {
+                put_num(mut page, d.pts[j].x)
+                put_num(mut page, d.pts[j].y)
+                put(mut page, if j == start { "m\n" } else { "l\n" })
+            }
+            put(mut page, "h\n")
+        }
+        put(mut page, "f\n")
+    }
+    stream(mut f, "/Filter/FlateDecode", std.compress.deflate.deflate_zlib(page))
+    let content = f.starts.len()
+    let states = ""
+    for i in 0..shades.len() {
+        let a = shades[i]
+        let digits = if a >= 1000u64 { "1" } else { "0.${a / 100u64}${a / 10u64 % 10u64}${a % 10u64}" }
+        states = "${states}/G${a}<</ca ${digits}>>"
+    }
+    f.starts[0] = f.out.len()
+    put(mut f.out, "1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+    f.starts[1] = f.out.len()
+    put(mut f.out, "2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")
+    f.starts[2] = f.out.len()
+    put(mut f.out, "3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 ")
+    put_num(mut f.out, d.w * scale)
+    put_num(mut f.out, d.h * scale)
+    put(mut f.out, "]/Contents ${content} 0 R/Resources 4 0 R/Group<</S/Transparency/CS/DeviceRGB>>>>\nendobj\n")
+    f.starts[3] = f.out.len()
+    put(mut f.out, "4 0 obj\n<</ExtGState<<${states}>>/XObject<<${names}>>>>\nendobj\n")
+    let list = f.out.len()
+    put(mut f.out, "xref\n0 ${f.starts.len() + 1u64}\n0000000000 65535 f \n")
+    for i in 0..f.starts.len() {
+        let by = 1000000000u64
+        while by > 0u64 {
+            f.out.push(0x30u8 + (f.starts[i] / by % 10u64).to_u8())
+            by /= 10u64
+        }
+        put(mut f.out, " 00000 n \n")
+    }
+    put(mut f.out, "trailer\n<</Size ${f.starts.len() + 1u64}/Root 1 0 R>>\nstartxref\n${list}\n%%EOF\n")
+    unposed(mut b, move shot)
+    .Some(f.out)
+}
+
+priv fn put_colour(mut out: Vec<u8>, colour: u32) {
+    for shift in [16u32, 8u32, 0u32] { put_fine(mut out, ((colour >> shift) & 0xFFu32).to_f32() / 255.0) }
+    put(mut out, "rg\n")
+}
+
+/// Adds a photo and returns its object's number.
+priv fn pdf_photo(mut f: Pdf, bytes: Vec<u8>, image: ink.Image) -> u64 {
+    // Most JPEGs can go in as they are.
+    if jpeg_of(bytes) is .Some(j) {
+        if j.upright && (j.parts == 1u8 || j.parts == 3u8) {
+            let space = if j.parts == 1u8 { "DeviceGray" } else { "DeviceRGB" }
+            stream(mut f, "/Type/XObject/Subtype/Image/Width ${j.w}/Height ${j.h}/ColorSpace/${space}/BitsPerComponent 8/Filter/DCTDecode", bytes)
+            return f.starts.len()
+        }
+    }
+    let full = image.levels[0]
+    let size = "/Type/XObject/Subtype/Image/Width ${full.w}/Height ${full.h}/BitsPerComponent 8/Filter/FlateDecode"
+    let seen = false
+    for i in 0..full.px.len() { if (full.px[i] >> 24u32) != 255u32 { seen = true } }
+    let mask = ""
+    if seen {
+        stream(mut f, "${size}/ColorSpace/DeviceGray/DecodeParms<</Predictor 15/Colors 1/Columns ${full.w}>>", std.compress.deflate.deflate_zlib(ink.png_rows(full.px, full.w, .Alpha)))
+        mask = "/SMask ${f.starts.len()} 0 R"
+    }
+    stream(mut f, "${size}/ColorSpace/DeviceRGB/DecodeParms<</Predictor 15/Colors 3/Columns ${full.w}>>${mask}", std.compress.deflate.deflate_zlib(ink.png_rows(full.px, full.w, .Colour)))
+    f.starts.len()
+}

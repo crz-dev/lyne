@@ -20,6 +20,7 @@ function New-Picture($path, $w, $height, $colour, $format) { $b = [Drawing.Bitma
 try {
   New-Picture "$mine\blue ünï.png" 300 200 ([Drawing.Color]::FromArgb(20, 90, 230)) ([Drawing.Imaging.ImageFormat]::Png)
   New-Picture "$mine\green.jpg" 200 200 ([Drawing.Color]::FromArgb(0, 200, 0)) ([Drawing.Imaging.ImageFormat]::Jpeg)
+  $b = [Drawing.Bitmap]::new(400, 200); $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::Red); $g.FillRectangle([Drawing.Brushes]::Blue, 200, 0, 200, 200); $g.Dispose(); $b.Save("$mine\halves.png"); $b.Dispose()
   'not a picture' | Set-Content "$mine\words.png"
   $box = '{"id":"ID","type":"rectangle","x":X,"y":0,"width":200,"height":120,"angle":0,"strokeColor":"#2f9e44","backgroundColor":"#b2f2bb","fillStyle":"solid","strokeWidth":2,"strokeStyle":"solid","roughness":1,"groupIds":[],"isDeleted":false}'
   $png = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$mine\blue ünï.png"))
@@ -48,6 +49,12 @@ try {
   '{"type":"excalidraw","elements":[{"ty' | Set-Content "$mine\cut.excalidraw"; $was = Get-Print
   [void][W.Drop]::Files($h, 250, 300, @("$mine\cut.excalidraw")); $said = Read-Message
   Check "a damaged one is refused, and the board stays ($($said -replace '\s+', ' '))" ($said -ne '(none)' -and (Get-Print) -eq $was)
+  # A picture 400 wide, dropped with its middle at 600,400: red on the left, blue on the right.
+  Close-App; Remove-Item -Recurse $data; Open-App; [void][W.Drop]::Files($h, 600, 400, @("$mine\halves.png")); Start-Sleep -Milliseconds 500
+  $was = "$(Pixel 500 400) $(Pixel 760 400)"; Send 0x100 0x43 0 0; Start-Sleep -Milliseconds 100; Shoot crop-start
+  Send 0x201 1 800 400; foreach ($x in 780, 720, 640, 600) { Send 0x200 1 $x 400; Start-Sleep -Milliseconds 20 }; Shoot crop-drag; Send 0x202 0 600 400
+  Send 0x100 0x0D 0 0; Start-Sleep -Milliseconds 150; Shoot crop-done
+  Check "a picture can be cropped ($was, then $(Pixel 500 400) $(Pixel 760 400))" ($was -eq '255,0,0 0,0,255' -and (Pixel 500 400) -eq '255,0,0' -and (Pixel 760 400) -eq $paper)
   Close-App
 } finally {
   if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() }

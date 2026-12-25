@@ -3,17 +3,19 @@
 namespace board
 
 @derive(Copy, Eq, Show)
-pub enum Tool { Select, Hand, Eraser, Draw { kind: Kind } }
+pub enum Tool { Select, Hand, Eraser, Laser, Draw { kind: Kind } }
 
 /// What the mouse or pen is doing while it is held down.
 @derive(Copy, Eq)
-priv enum Drag { None, Pan, Draw, Move, Size { edges: u32 }, Turn, End { which: u32 }, Lasso, Erase, Caret }
+priv enum Drag { None, Pan, Draw, Move, Size { edges: u32 }, Turn, End { which: u32 }, Crop { edges: u32 }, Lasso, Erase, Laser, Caret }
 
 pub struct Board {
     shapes: Vec<Shape> = []
     tool: Tool = Tool.Draw { kind: Kind.Pen }
     /// How the next shape will look.
     style: Style = Style {}
+    /// The colour of the next post-it.
+    note_color: u32 = 4
     light: bool = false
     dots: bool = true
     /// The board point at the window's top left, and the zoom (1 is 100%).
@@ -40,6 +42,8 @@ pub struct Board {
     ctrl: bool = false
     /// Something only the window can do. It clears this once it has seen to it.
     wanted: Wanted = .Nothing
+    /// With `Wanted.Open`: the file to open, or "" to ask for one.
+    picked_file: str = ""
 
     priv dirty: Vec<Area> = []
     /// Where the bars were last drawn.
@@ -84,6 +88,12 @@ pub struct Board {
     priv tidy: Shape = Shape {}
     priv held: Pt = Pt {}
 
+    /// The photo being cropped, 0 for none.
+    priv cropping: u32 = 0
+    priv finder: Finder = Finder {}
+    /// The laser's line, oldest point first, fading away.
+    priv trail: Vec<Spark> = []
+
     /// The shape whose text is being edited (0 for none), and the selected characters.
     priv editing: u32 = 0
     priv fresh: bool = false
@@ -111,7 +121,7 @@ pub struct Board {
 
 /// What was asked for with a button or key that involves files.
 @derive(Copy, Eq, Show)
-pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo }
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -329,6 +339,10 @@ priv fn begin(mut b: Board, kind: Kind, at: Pt) {
     let id = new_id(mut b)
     let seed = id.wrapping_mul(7919u32) ^ (b.edits & 0xFFFFu64).to_u32()
     b.live = Shape { id, kind, style: b.style, seed, a: at, z: at }
+    if kind == .Note {
+        b.live.style = Style { color: b.note_color, fill: 0, size: b.style.size, line: 0 }
+        b.live.font = font_for(b.style.size) * 0.85
+    }
     if !kind.closed() { b.live.style.fill = 0u32 }
     if kind.inked() {
         b.live.style.line = 0u32
@@ -399,6 +413,11 @@ priv fn finish(mut b: Board) {
     b.target = 0u32
     let s = std.mem.replace(mut b.live, Shape {})
     let stay = s.kind.inked() || b.tidied
+    if s.kind == .Note && high(s.z.x - s.a.x, s.z.y - s.a.y) * scale(b) < 4.0 * b.k {
+        // A click is enough for a post-it of the usual size.
+        s.a = Pt { x: b.from.x - NOTE * 0.5, y: b.from.y - NOTE * 0.5 }
+        s.z = Pt { x: s.a.x + NOTE, y: s.a.y + NOTE }
+    }
     // Ignore an accidental click. A dot from a pen is on purpose.
     if !stay && high((s.z.x - s.a.x).abs(), (s.z.y - s.a.y).abs()) * scale(b) < 4.0 * b.k {
         let area = cover(b, s)
@@ -420,7 +439,12 @@ priv fn finish(mut b: Board) {
         touch_picked(mut b)
     }
     touch_bars(mut b)
+    // Ready for its words.
+    if b.shapes[at].kind == .Note { edit_text(mut b, at) }
 }
+
+/// The side of a post-it placed with a click.
+priv const NOTE: f32 = 180.0
 
 // ---- Arrows that stick to shapes ----
 
@@ -534,10 +558,12 @@ priv fn glide_to(mut b: Board, p: Pt, to: f32) {
 }
 
 /// Whether the view is still moving by itself, so `step` should be called every frame.
-pub fn Board.gliding(b: Board) -> bool { b.glide_zoom > 0.0 || b.glide.x != 0.0 || b.glide.y != 0.0 }
+pub fn Board.gliding(b: Board) -> bool { b.glide_zoom > 0.0 || b.glide.x != 0.0 || b.glide.y != 0.0 || b.trail.len() > 0u64 || b.finder.scroll != b.finder.goal }
 
-/// Moves an easing view on by `ms` milliseconds.
+/// Moves an easing view, and a fading laser line, on by `ms` milliseconds.
 pub fn Board.step(mut b: Board, ms: f32) {
+    if b.finder.open { finder_step(mut b, ms); return }
+    if b.trail.len() > 0u64 { cool(mut b, limit(ms, 0.0, 100.0)) }
     let part = 1.0 - std.f32.exp(-limit(ms, 1.0, 100.0) / 38.0)
     if b.glide_zoom > 0.0 {
         let to = b.glide_zoom
@@ -560,6 +586,10 @@ pub fn Board.step(mut b: Board, ms: f32) {
 pub fn Board.resize(mut b: Board, w: f32, h: f32) {
     b.w = w
     b.h = h
+    if b.finder.open {
+        scroll_to(mut b, b.finder.goal)
+        b.finder.scroll = b.finder.goal
+    }
     b.touch_all()
 }
 
@@ -581,6 +611,10 @@ priv fn zoom_to_fit(mut b: Board) {
 
 /// A mouse button or pen went down. `grab` pans whatever the tool: middle button, or Space held.
 pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
+    if b.finder.open {
+        if !grab { finder_down(mut b, p) }
+        return
+    }
     b.mouse = p
     hide_tip(mut b)
     if b.drag != .None { return }
@@ -611,6 +645,10 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
         .Eraser => {
             b.drag = .Erase
             erase_at(mut b, at)
+        }
+        .Laser => {
+            b.drag = .Laser
+            shine(mut b, at, true)
         }
         .Draw { kind } => if kind == .Text { write_at(mut b, at) } else { begin(mut b, kind, at) }
     }
@@ -650,11 +688,15 @@ pub fn unseen(trail: [Trail], last: Trail) -> Vec<Trail> {
 
 /// The second click of a double click.
 pub fn Board.double(mut b: Board, p: Pt) {
-    if b.tool == .Select && b.drag == .None && hit(b, p) == 0u64 {
+    if !b.finder.open && b.tool == .Select && b.drag == .None && b.cropping == 0u32 && hit(b, p) == 0u64 {
         if b.editing != 0u32 {
             // Select the word, or here simply everything.
             b.key(0x41u64, true, false)
             return
+        }
+        if shape_at(b, b.to_board(p), 1u64) is .Some(i) && b.shapes[i].kind == .Image {
+            start_crop(mut b, i)
+            if b.cropping != 0u32 { return }
         }
         write_at(mut b, b.to_board(p))
         return
@@ -663,6 +705,7 @@ pub fn Board.double(mut b: Board, p: Pt) {
 }
 
 pub fn Board.moved(mut b: Board, p: Pt) {
+    if b.finder.open { finder_moved(mut b, p); return }
     let was = b.mouse
     b.mouse = p
     let at = b.to_board(p)
@@ -674,6 +717,8 @@ pub fn Board.moved(mut b: Board, p: Pt) {
         .Size { edges } => size_to(mut b, edges, at)
         .Turn => turn_to(mut b, at)
         .End { which } => end_to(mut b, which, at)
+        .Crop { edges } => crop_to(mut b, edges, at)
+        .Laser => shine(mut b, at, false)
         .Lasso => lasso_to(mut b, at)
         .Erase => {
             let steps = limit(apart(b.last, at) * scale(b) / (4.0 * b.k), 1.0, 400.0).to_u64()
@@ -724,11 +769,18 @@ pub fn Board.up(mut b: Board) {
             b.target = 0u32
             settle_changes(mut b)
         }
+        .Crop { .. } => {
+            b.drag = .None
+            settle_changes(mut b)
+        }
         .Lasso => {
             touch_lasso(mut b)
             b.drag = .None
             // A click inside an unfilled shape picks it; only a drag there draws a lasso.
-            if !b.strayed && shape_at(b, b.from, 1u64) is .Some(i) { pick(mut b, i) }
+            // What is locked answers to nothing else.
+            if !b.strayed {
+                if shape_at(b, b.from, 1u64) is .Some(i) { pick(mut b, i) } else if !b.shift && locked_at(b, b.from) is .Some(i) { pick(mut b, i) }
+            }
             touch_picked(mut b)
             touch_bars(mut b)
         }
@@ -749,6 +801,7 @@ priv fn cancel(mut b: Board) {
             b.tidied = false
         }
         .Lasso => {}
+        .Laser => b.trail.clear()
         .Erase => for i in 0..b.shapes.len() { b.shapes[i].fading = false }
         _ => put_back(mut b)
     }
@@ -773,6 +826,10 @@ pub fn Board.busy(b: Board) -> bool { b.drag != .None }
 /// Scrolls by `delta` (120 is one notch of a wheel). Whole notches glide; touchpads, which send
 /// many small steps, are followed directly.
 pub fn Board.wheel(mut b: Board, p: Pt, delta: f32, sideways: bool, zooming: bool) {
+    if b.finder.open {
+        scroll_to(mut b, b.finder.goal - delta * 0.9 * b.k)
+        return
+    }
     let notch = delta.abs() >= 100.0
     if zooming {
         let by = 1.0 + delta.abs() / 120.0 * 0.15
@@ -792,6 +849,7 @@ pub fn Board.wheel(mut b: Board, p: Pt, delta: f32, sideways: bool, zooming: boo
 priv fn choose(mut b: Board, t: Tool) {
     if b.drag != .None { return }
     stop_typing(mut b)
+    stop_crop(mut b)
     if t != .Select { unpick(mut b) }
     touch_bars(mut b)
     b.tool = t
@@ -803,7 +861,9 @@ priv fn choose(mut b: Board, t: Tool) {
 /// Finishes any typing, so files hold what is on screen, and leaves the rest to the window.
 priv fn ask(mut b: Board, wanted: Wanted) {
     stop_typing(mut b)
+    stop_crop(mut b)
     close_more(mut b)
+    close_finder(mut b)
     b.wanted = wanted
 }
 
@@ -830,6 +890,7 @@ pub fn Board.turn_to(mut b: Board, move next: Board) {
     fresh.tool = b.tool
     fresh.extra = b.extra
     fresh.style = b.style
+    fresh.note_color = b.note_color
     fresh.light = b.light
     fresh.dots = b.dots
     fresh.edits = edits
@@ -860,15 +921,16 @@ priv fn bring_copied(mut b: Board, w: f32, h: f32) {
 
 /// `code` is a Windows virtual key; letters and digits match their upper-case ASCII.
 pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
+    if b.finder.open { finder_key(mut b, code, ctrl); return }
     hide_tip(mut b)
     if code == 0x1Bu64 {
-        if b.drag != .None { cancel(mut b) } else if b.more { close_more(mut b) } else if b.editing != 0u32 { stop_typing(mut b) } else { unpick(mut b); choose(mut b, .Select) }
+        if b.drag != .None { cancel(mut b) } else if b.more { close_more(mut b) } else if b.cropping != 0u32 { stop_crop(mut b) } else if b.editing != 0u32 { stop_typing(mut b) } else { unpick(mut b); choose(mut b, .Select) }
         return
     }
     if b.drag != .None { return }
     if ctrl {
         let wanted = match code {
-            0x4E => Wanted.New, 0x4F => Wanted.Open, 0x45 => Wanted.Picture
+            0x4E => Wanted.New, 0x4F => Wanted.Open, 0x45 => Wanted.Picture, 0x46 => Wanted.Boards
             0x53 => if shift { Wanted.SaveAs } else { Wanted.Save }
             _ => Wanted.Nothing
         }
@@ -890,6 +952,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
             0x41 => pick_all(mut b)
             0x44 => duplicate(mut b)
             0x47 => if shift { ungroup(mut b) } else { make_group(mut b) }
+            0x4C => toggle_lock(mut b)
             0xDB => restack(mut b, false)
             0xDD => restack(mut b, true)
             _ => {}
@@ -916,6 +979,9 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         0x38 => choose(mut b, Tool.Draw { kind: Kind.Text })
         0x54 => choose(mut b, Tool.Draw { kind: Kind.Text })
         0x4D => choose(mut b, Tool.Draw { kind: Kind.Marker })
+        0x4E => choose(mut b, Tool.Draw { kind: Kind.Note })
+        0x4B => choose(mut b, .Laser)
+        0x43 => press(mut b, CROP)
         0x39 => choose(mut b, Tool.Draw { kind: Kind.Marker })
         0x30 => choose(mut b, .Eraser)
         0x45 => choose(mut b, .Eraser)
@@ -928,7 +994,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         0x27 => nudge(mut b, step, 0.0)
         0x26 => nudge(mut b, 0.0, -step)
         0x28 => nudge(mut b, 0.0, step)
-        0x0D => if only_picked(b) is .Some(i) { edit_text(mut b, i) }
+        0x0D => if b.cropping != 0u32 { stop_crop(mut b) } else if only_picked(b) is .Some(i) { edit_text(mut b, i) }
         0xDB => restack(mut b, false)
         0xDD => restack(mut b, true)
         _ => {}
@@ -938,6 +1004,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
 /// The pointer to show at the last mouse position: 0 arrow, 1 crosshair, 2 hand, 3 move,
 /// 4 to 7 resize (falling, rising, sideways, upright), 8 text.
 pub fn Board.pointer(b: Board, space: bool) -> u64 {
+    if b.finder.open { return if inside(close_area(b), b.mouse) || card_at(b, b.mouse).is_some() { 2u64 } else if inside(search_area(b), b.mouse) { 8u64 } else { 0u64 } }
     match b.drag {
         .Pan => { return 2u64 }
         .Draw => { return 1u64 }
@@ -945,6 +1012,7 @@ pub fn Board.pointer(b: Board, space: bool) -> u64 {
         .Size { edges } => { return edge_pointer(edges, picked_turn(b)) }
         .Turn => { return 2u64 }
         .End { .. } => { return 1u64 }
+        .Crop { edges } => { return if edges == 0u32 { 3u64 } else { edge_pointer(edges, picked_turn(b)) } }
         .Caret => { return 8u64 }
         _ => {}
     }
@@ -959,12 +1027,14 @@ pub fn Board.pointer(b: Board, space: bool) -> u64 {
     match b.tool {
         .Hand => 2u64
         .Eraser => 1u64
+        .Laser => 1u64
         .Draw { kind } => if kind == .Text { 8u64 } else { 1u64 }
         .Select => {
             match handle_at(b, b.mouse) {
                 .Size { edges } => edge_pointer(edges, picked_turn(b))
                 .Turn => 2u64
                 .End { .. } => 2u64
+                .Crop { edges } => if edges == 0u32 { 3u64 } else { edge_pointer(edges, picked_turn(b)) }
                 _ => if shape_at(b, at, 2u64).is_some() || inside_picked(b, at) { 3u64 } else { 0u64 }
             }
         }

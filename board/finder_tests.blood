@@ -1,0 +1,97 @@
+namespace board
+
+priv fn cards(n: u64) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for i in 0..n { out.push(Card { path: "b${i}", name: if i % 3u64 == 1u64 { "Plan ${i}" } else { "" }, when: "Today 12:0${i % 10u64}" }) }
+    out
+}
+
+priv fn noted_board(words: str) -> Board {
+    let c = fresh()
+    draw(mut c, .Rect, at(200.0, 300.0), at(300.0, 380.0))
+    c.double(at(600.0, 200.0))
+    write(mut c, words)
+    c.key(0x1Bu64, false, false)
+    c
+}
+
+test "all boards: cards fill in, the search looks through everything, keys and mouse open one" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(200.0, 200.0), at(400.0, 300.0))
+        let _ = b.paint(mut px)
+        let before = px.clone()
+        let edits = b.edits
+        b.key(0x46u64, true, false)
+        assert b.wanted == .Boards
+        b.wanted = .Nothing
+        b.show_finder(cards(14u64))
+        assert b.finding() && b.typing() && stale(mut b, mut px) == 0u64
+        let read = 0u64
+        while b.next_card() is .Some(i) {
+            b.fill_card(i, if i == 5u64 { .None } else { .Some(noted_board(if i == 7u64 { "Groceries: CAFE beans" } else { "Notes ${i}" })) })
+            read += 1u64
+            if read == 3u64 { assert stale(mut b, mut px) == 0u64 }
+        }
+        assert read == 14u64 && b.finder.contents[2].title.len() == 7u64 && stale(mut b, mut px) == 0u64
+        // Names come first, then words, in any order, small or big.
+        write(mut b, "beans groc")
+        assert b.finder.hits == [7u64].to_vec() && stale(mut b, mut px) == 0u64
+        b.type_text([0x20u32, 0x43u32, 0x61u32, 0x66u32, 0xE9u32])
+        assert b.finder.hits.len() == 1u64
+        b.key(0x08u64, true, false)
+        assert b.finder.hits.len() == 14u64
+        write(mut b, "plan")
+        assert b.finder.hits == [1u64, 4u64, 7u64, 10u64, 13u64].to_vec()
+        write(mut b, "xyz")
+        assert b.finder.hits.len() == 0u64 && stale(mut b, mut px) == 0u64
+        for key in [0x0Du64, 0x28u64, 0x23u64, 0x27u64] { b.key(key, false, false) }
+        assert b.finding()
+        b.key(0x08u64, true, false)
+        // Walking to the last card scrolls it into view.
+        b.key(0x23u64, false, false)
+        assert b.finder.chosen == 13u64 && b.gliding()
+        for _ in 0..100u64 { b.step(16.0) }
+        assert !b.gliding() && card_area(b, 13u64).y1 < 640.0 && stale(mut b, mut px) == 0u64
+        for _ in 0..30u64 { b.wheel(at(300.0, 300.0), 120.0, false, false) }
+        for _ in 0..100u64 { b.step(16.0) }
+        assert b.finder.scroll == 0.0
+        // Keys and typing never reach the board.
+        assert b.edits == edits && b.shapes.len() == 1u64 && b.wanted == .Nothing
+        b.moved(middle_of(b, 1u64))
+        assert b.finder.chosen == 1u64 && b.pointer(false) == 2u64 && stale(mut b, mut px) == 0u64
+        b.down(middle_of(b, 1u64), false)
+        assert !b.finding() && b.wanted == .Open && b.picked_file == "b1"
+        b.wanted = .Nothing
+        b.picked_file = ""
+        b.moved(at(500.0, 600.0))
+        b.up()
+        b.show_finder(cards(3u64))
+        // The board on screen simply comes back.
+        b.key(0x0Du64, false, false)
+        assert !b.finding() && b.wanted == .Nothing && stale(mut b, mut px) == 0u64
+        assert px == before
+        b.show_finder(cards(3u64))
+        b.key(0x1Bu64, false, false)
+        assert !b.finding() && b.shapes.len() == 1u64
+    }
+}
+
+priv fn middle_of(b: Board, i: u64) -> Pt { middle(card_area(b, i)) }
+
+test "the finder fits every window size" {
+    for w in [700.0f32, 1000.0, 1920.0, 3440.0] {
+        for k in [1.0f32, 1.5, 2.0] {
+            let b = Board.new(k)
+            b.resize(w * k, 420.0 * k)
+            b.show_finder(cards(9u64))
+            for i in 0..9u64 {
+                let a = card_area(b, i)
+                assert a.x0 >= 0.0 && a.x1 <= b.w
+                if i > 0u64 { assert card_area(b, i - 1u64).x1 <= a.x0 || card_area(b, i - 1u64).y1 <= a.y0 }
+            }
+            assert search_area(b).x1 <= close_area(b).x0 && close_area(b).x1 <= b.w
+        }
+    }
+}
