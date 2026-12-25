@@ -18,7 +18,9 @@ lyne - a tiny whiteboard for Windows 10 and 11 (x64)
 lyne.exe is the whole program. Double-click it to start drawing.
 
 To have .lyne files open with a double-click, and lyne in the Start menu, extract
-everything from the zip and run Install.cmd. It is for your user only and needs no
+everything from the zip and run Install.cmd. It also sets up two shortcut keys:
+Ctrl+Alt+D for a new sketch and Ctrl+Alt+G to draw on a part of the screen. Change
+or turn them off in the properties of "lyne sketch" and "lyne screenshot". It is for your user only and needs no
 administrator rights. Uninstall.cmd undoes it and leaves your boards alone.
 
 lyne isn't signed, so Windows may say it protected your PC the first time.

@@ -44,6 +44,9 @@ pub struct Board {
     wanted: Wanted = .Nothing
     /// With `Wanted.Open`: the file to open, or "" to ask for one.
     picked_file: str = ""
+    /// With `Wanted.Rename` and `Wanted.Discard`: which card, and what to call it.
+    picked_card: u64 = 0
+    new_name: Vec<u32> = []
     /// The board's name, empty if it has none. Set it with `call_it`.
     priv name: Vec<u32> = []
 
@@ -126,7 +129,7 @@ pub struct Board {
 
 /// What was asked for with a button or key that involves files.
 @derive(Copy, Eq, Show)
-pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture }
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture, Snip, Rename, Discard }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -1027,7 +1030,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
 /// The pointer to show at the last mouse position: 0 arrow, 1 crosshair, 2 hand, 3 move,
 /// 4 to 7 resize (falling, rising, sideways, upright), 8 text.
 pub fn Board.pointer(b: Board, space: bool) -> u64 {
-    if b.finder.open { return if inside(close_area(b), b.mouse) || card_at(b, b.mouse).is_some() { 2u64 } else if inside(search_area(b), b.mouse) { 8u64 } else { 0u64 } }
+    if b.finder.open { return if inside(close_area(b), b.mouse) || card_at(b, b.mouse).is_some() || b.sheet == .Card { 2u64 } else if inside(search_area(b), b.mouse) { 8u64 } else { 0u64 } }
     match b.drag {
         .Pan => { return 2u64 }
         .Draw => { return 1u64 }

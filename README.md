@@ -26,13 +26,17 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 - **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.3 MB that uses about 24 MB of memory and no CPU while idle.
 - **Saves by itself.** Close it and it reopens where you left off: drawing, view, tool and window.
 - **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Double-click the file to open it again. Copied shapes can be pasted into another board.
-- **Find any board.** `Ctrl` `F` shows them all as small pictures. Type to search their names and the words on them.
+- **Find any board.** `Ctrl` `F` shows them all as small pictures. Type to search their names and the words on them. Right-click one to rename or delete it.
+- **A sketch from anywhere.** `Ctrl` `Alt` `D` opens a blank board, whatever program you are in.
+- **Draw on your screen.** `Ctrl` `Alt` `G` lets you drag over a part of the screen, which lands on a new board with the pen ready.
 - **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as PNG, SVG or PDF. SVG and PDF stay sharp at any size.
 - **Light and dark.**
 
 ![The menu under the board's name, on a light board with a dot grid](docs/menu.png)
 
-![All boards as small pictures under a search box](docs/finder.png)
+![All boards as small pictures under a search box, with the list for one of them](docs/finder.png)
+
+![Picking a part of the screen: what is dragged over stays bright, the rest goes dark](docs/snip.png)
 
 ![Post-its joined by an arrow, emoji in text, and the laser pointer](docs/notes.png)
 
@@ -63,6 +67,7 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 | Add a picture | `I` | | New board, open a board | `Ctrl` `N`, `Ctrl` `O` |
 | Post-it | `N` | | All boards, search | `Ctrl` `F` |
 | Laser pointer | `K` | | Lock, unlock | `Ctrl` `L` |
+| | | | Rename, delete a board under all boards | `F2`, `Del` |
 | | | | Crop a selected picture | `C`, then `Enter` |
 | All shortcuts | `?` or `F1` | | Name and save, save as | `Ctrl` `S`, `Ctrl` `Shift` `S` |
 | | | | Save as PNG, SVG or PDF | `Ctrl` `E` |
@@ -80,12 +85,13 @@ blood test               # runs the tests
 pwsh tools/measure.ps1   # measures launch time, memory and idle CPU
 pwsh tools/autosave-test.ps1   # checks saving in real windows, in a temporary folder
 pwsh tools/boards-test.ps1     # names, opens and switches boards through the real Windows dialogs
+pwsh tools/capture-test.ps1    # picks parts of the screen, and renames boards; -Bin also deletes two, which stay in your Recycle Bin
 pwsh tools/export-test.ps1     # saves pictures through the real Windows dialog, in a temporary folder
 pwsh tools/photos-test.ps1     # adds pictures and opens Excalidraw files in real windows
 pwsh tools/hold-test.ps1       # draws rough shapes and holds still, at the pace of a hand
 pwsh tools/paste-test.ps1      # pastes pictures, in a window station with a clipboard of its own
 pwsh tools/imports.ps1   # checks that lyne.exe only needs what comes with Windows
-pwsh tools/release.ps1 0.4.0   # packs lyne.exe and its installer into a zip
+pwsh tools/release.ps1 0.5.0   # packs lyne.exe and its installer into a zip
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
@@ -93,17 +99,22 @@ pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the i
 
 ## Install
 
-[Download the zip](https://github.com/crz-dev/lyne/releases/latest) and extract it. `lyne.exe` runs as it is. `Install.cmd` also adds it to the Start menu and has `.lyne` files open with it, and `Uninstall.cmd` undoes that. lyne isn't signed, so Windows may warn about it the first time. Antivirus programs sometimes mistake small unsigned programs for harmful ones: Microsoft Defender did so with one development build of 0.3.0, on a machine-learning guess. If that happens to a download, please open an issue rather than switching protection off.
+[Download the zip](https://github.com/crz-dev/lyne/releases/latest) and extract it. `lyne.exe` runs as it is. `Install.cmd` also adds it to the Start menu, sets up the two shortcut keys and has `.lyne` files open with it, and `Uninstall.cmd` undoes that. lyne isn't signed, so Windows may warn about it the first time. Antivirus programs sometimes mistake small unsigned programs for harmful ones: Microsoft Defender did so with one development build of 0.3.0, on a machine-learning guess. If that happens to a download, please open an issue rather than switching protection off.
 
 From a build of your own:
 
 ```powershell
 pwsh tools/install.ps1              # copies the built lyne.exe to %LOCALAPPDATA%\Programs\lyne and has .lyne files open with it
-pwsh tools/install.ps1 -StartMenu   # also adds it to the Start menu
+pwsh tools/install.ps1 -StartMenu   # also adds it to the Start menu, with the shortcut keys
+pwsh tools/install.ps1 -SketchKey 'Ctrl+Alt+J' -ScreenshotKey ''   # chooses the keys; '' is none
 pwsh tools/install.ps1 -Remove      # undoes all of that, and leaves your boards alone
 ```
 
 All of this is for your user only and needs no administrator rights. Run it again after building a newer version.
+
+### Shortcut keys
+
+`Ctrl` `Alt` `D` for a new sketch and `Ctrl` `Alt` `G` for a part of the screen belong to two Start menu entries, "lyne sketch" and "lyne screenshot". Windows itself listens for them, so nothing of lyne runs in the background. To change or turn off a key, find the entry in the Start menu, choose "Open file location", then right-click it, "Properties", "Shortcut key". Installing again keeps your choice. If a key already types a character on one of your keyboards, `Install.cmd` leaves it alone and says so. The same works without the keys: `lyne.exe -new` and `lyne.exe -snip`.
 
 ## Layout
 
@@ -121,7 +132,7 @@ A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%
 ## Known limits
 
 - Draw and hold knows triangles with two even sides, and leaves shapes under about 40 pixels alone, as those are mostly handwriting.
-- The board finder shows boards in lyne's own folder and named ones that lyne has opened. It can't rename or delete them.
+- The board finder shows boards in lyne's own folder and named ones that lyne has opened. Deleted boards go to the Recycle Bin.
 - Undo starts afresh when you switch boards.
 - If another program changes a board's file while it is open in lyne, lyne's version replaces it.
 - Full redraws at 3440x1440 take about 3 ms with 1,000 shapes on screen, and about 19 ms with 10,000.

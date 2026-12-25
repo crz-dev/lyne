@@ -25,7 +25,8 @@ priv fn show_picture(hwnd: u64, dc: u64) needs { lyne.win.Sys } {
 pub fn window_proc(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 {
     provide { lyne.win.Sys, std.Unsafe } {
         if kind == 0x0002u32 {
-            lyne.win.Sys.quit(0i32)
+            // Not when only the cover for picking a part of the screen goes.
+            if lyne.win.Sys.slot(hwnd, HANDED) != COVER { lyne.win.Sys.quit(0i32) }
             return 0i64
         }
         // Moves and resizes arrive only here. Wake `main` so it redraws and remembers the place.
@@ -536,7 +537,17 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let instance = lyne.win.Sys.module(0u64)
     let name = wide("lyne")
     let given = asked_for()
-    if std.sys.Env.var("LYNE_DATA").is_none() && !only_one(name, given) { return 0u8 }
+    // `-new` starts a blank board, and `-snip` one with a part of the screen on it.
+    let shot: Option<Shot> = .None
+    if given == "-snip" {
+        shot = snip()
+        if shot.is_none() { return 0u8 }
+    }
+    let fresh = given == "-new" || given == "-snip"
+    if std.sys.Env.var("LYNE_DATA").is_none() {
+        if shot is .Some(s) { let _ = leave_shot(s) }
+        if !only_one(name, given) { return 0u8 }
+    }
     // In the order of `Board.pointer`.
     let cursors: [u64; 9] = [32512, 32515, 32649, 32646, 32642, 32643, 32644, 32645, 32513]
     for i in 0..9u64 { cursors[i] = lyne.win.Sys.cursor(0u64, cursors[i]) }
@@ -553,13 +564,29 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let _ = lyne.win.Sys.set_slot(hwnd, PICTURE, lyne.win.Sys.memory_dc(0u64))
     // An Excalidraw file is taken in once the window is up.
     let foreign = has_ending(given, ".excalidraw")
-    let (saved, home) = first_board(k, if foreign { "" } else { given })
+    let (saved, home) = first_board(k, if foreign || fresh { "" } else { given })
     let b = saved.board
     let place = saved.place
     if place.right > place.left && place.bottom > place.top {
         // Windows moves this back on screen if that display is gone.
         let normal = lyne.win.Rect { left: place.left, top: place.top, right: place.right, bottom: place.bottom }
         let _ = lyne.win.Sys.set_placement(hwnd, lyne.win.Placement { normal })
+    }
+    // Started with a shortcut key, Windows would only bring this window forward the next time that
+    // key is pressed. It should do its job again.
+    let _ = lyne.win.Sys.send(hwnd, 0x0032u32, 0u64, 0u64)
+    let session = Session {}
+    if fresh {
+        let _ = see_to(hwnd, mut b, mut home, mut session.fonts, .New, "", place)
+        b.key(0x50u64, false, false)
+        if move shot is .Some(s) {
+            // The window's size decides how big the picture is shown.
+            let r = lyne.win.Rect {}
+            let _ = lyne.win.Sys.client(hwnd, mut r)
+            b.resize(r.right.to_f32(), r.bottom.to_f32())
+            add_shot(mut b, move s)
+            if folder() is .Some(dir) { let _ = lyne.win.Sys.remove(wide(shot_file(dir))) }
+        }
     }
     dress(hwnd, b)
     let light = b.light
@@ -570,13 +597,13 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     refresh(hwnd, mut b, mut pixels)
     // The interface's letters wait until the window is up, because opening a font takes longer
     // than everything above. Letters on the board came with the save file.
-    let session = Session {}
     for c in 32..127u32 { teach(mut b, mut session.fonts, board.INTERFACE + c) }
     let pointer = 0u64
     let clock = 0u64
     b.touch_all()
     place = place_of(hwnd, place)
-    let kept = b.edits
+    // A picture of the screen is worth saving right away.
+    let kept = if fresh && !b.is_empty() { b.edits - 1u64 } else { b.edits }
     let kept_place = place
     let waiting = false
     // Whether the timer that notices a resting pen is running.
@@ -586,7 +613,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     name_window(hwnd, home, false)
     name_board(mut b, mut session.fonts, home)
     if foreign { session.dropped = given.clone() }
-    if !given.is_empty() && !foreign && home.trouble.is_empty() { let _ = remember(home.dir, home.path) }
+    if !given.is_empty() && !foreign && !fresh && home.trouble.is_empty() { let _ = remember(home.dir, home.path) }
     if !home.trouble.is_empty() { tell(hwnd, home.trouble) }
     // Make sure the loop below runs once for these.
     if foreign || b.unread().is_some() { let _ = lyne.win.Sys.post(hwnd, 0u32, 0u64, 0i64) }
@@ -653,12 +680,35 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             b.settle()
             b.wanted = .Open
         }
+        // Another launch with `-new` or `-snip`.
+        let left = path == "-snip"
+        let anew = left || path == "-new"
+        if anew {
+            path = ""
+            b.wanted = .New
+        }
         if !b.picked_file.is_empty() { path = std.mem.replace(mut b.picked_file, "") }
         if running && b.wanted != .Nothing {
             let wanted = b.wanted
             b.wanted = .Nothing
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if wanted == .Boards { show_boards(mut b, home, mut session.fonts, place) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
+            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Snip { snip_here(hwnd, mut b) } else if wanted == .Rename {
+                if rename_board(hwnd, mut b, mut home, place) {
+                    kept = b.edits
+                    kept_place = place
+                    name_window(hwnd, home, false)
+                    name_board(mut b, mut session.fonts, home)
+                }
+                for i in 0..b.card_count() { for c in b.card_title(i) { teach(mut b, mut session.fonts, board.INTERFACE + c) } }
+            } else if wanted == .Discard {
+                if discard_board(hwnd, mut b, mut home, mut session.fonts, place) {
+                    kept = b.edits
+                    kept_place = place
+                    failing = false
+                    name_window(hwnd, home, false)
+                    name_board(mut b, mut session.fonts, home)
+                }
+            } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if wanted == .Boards { show_boards(mut b, home, mut session.fonts, place) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
                 // The board on screen and its file agree now.
                 kept = b.edits
                 kept_place = place
@@ -666,6 +716,10 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
                 name_window(hwnd, home, false)
                 name_board(mut b, mut session.fonts, home)
             }
+        }
+        if running && anew {
+            b.key(0x50u64, false, false)
+            if left { take_shot(hwnd, mut b, home.dir) }
         }
         read_photos(mut b)
         // Notice when the pen comes to rest at the end of a stroke.

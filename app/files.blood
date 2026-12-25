@@ -153,6 +153,7 @@ priv fn asked_for() -> str needs { lyne.win.Sys, std.Unsafe } {
     while to > from && line.byte(to - 1u64) == 0x20u8 { to -= 1u64 }
     if to <= from { return "" }
     let path = line[from..to].clone()
+    if path == "-new" || path == "-snip" { return path }
     // Relative to where lyne was started from, which it may not be later on.
     let room = 32768u64
     let out = lyne.win.Sys.alloc(0x40u32, room * 2u64)

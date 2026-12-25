@@ -134,6 +134,15 @@ pub extern service Sys {
     fn fallback(hwnd: u64, kind: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
     fn quit(code: i32) = "PostQuitMessage";
     fn dc(hwnd: u64) -> u64 = "GetDC";
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
+    fn metric(id: i32) -> i32 = "GetSystemMetrics";
+    fn read_bitmap(dc: u64, bitmap: u64, start: u32, lines: u32, @ptr mut pixels: [u32], info: Bitmap, usage: u32) -> i32 = "GetDIBits";
+    fn close(hwnd: u64) -> i32 = "DestroyWindow";
+    fn maximised(hwnd: u64) -> i32 = "IsZoomed";
+    fn text(dc: u64, x: i32, y: i32, text: u64, n: i32) -> i32 = "TextOutW";
+    fn text_size(dc: u64, text: u64, n: i32, mut size: Spot) -> i32 = "GetTextExtentPoint32W";
+    fn text_color(dc: u64, color: u32) -> u32 = "SetTextColor";
+    fn text_back(dc: u64, how: i32) -> i32 = "SetBkMode";
     fn release(hwnd: u64, dc: u64) -> i32 = "ReleaseDC";
     fn slot(hwnd: u64, at: i32) -> u64 = "GetWindowLongPtrW";
     fn set_slot(hwnd: u64, at: i32, value: u64) -> u64 = "SetWindowLongPtrW";

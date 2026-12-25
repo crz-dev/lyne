@@ -95,3 +95,70 @@ test "the finder fits every window size" {
         }
     }
 }
+
+test "boards are renamed and deleted from their cards" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        assert stale(mut b, mut px) == 0u64
+        b.show_finder(cards(5u64))
+        for i in 0..5u64 { b.fill_card(i, .Some(noted_board("Notes ${i}"))) }
+        // The button on a card opens its list, and a click beside it closes it again.
+        let dots = middle(dots_area(b, 1u64))
+        b.moved(dots)
+        assert stale(mut b, mut px) == 0u64
+        b.down(dots, false)
+        b.up()
+        assert b.sheet == .Card && b.finder.chosen == 1u64 && b.finding() && stale(mut b, mut px) == 0u64
+        b.down(at(900.0, 620.0), false)
+        b.up()
+        assert b.sheet == .Nothing && b.finding() && b.wanted == .Nothing && stale(mut b, mut px) == 0u64
+        // Typing takes the place of the old name, and searches nothing.
+        b.context(middle_of(b, 1u64))
+        assert b.sheet == .Card && stale(mut b, mut px) == 0u64
+        let there = middle(button(b, RENAME))
+        b.down(there, false)
+        b.up()
+        assert b.finder.naming == 2u64 && b.sheet == .Nothing && stale(mut b, mut px) == 0u64
+        write(mut b, "  Trip ")
+        assert b.finder.query.len() == 0u64 && b.finder.hits.len() == 5u64 && stale(mut b, mut px) == 0u64
+        b.key(0x0Du64, false, false)
+        assert b.wanted == .Rename && b.picked_card == 1u64 && b.new_name == codes_of("Trip") && b.finding()
+        b.wanted = .Nothing
+        b.card_renamed(1u64, "trip", "Trip")
+        assert b.card_path(1u64) == "trip" && stale(mut b, mut px) == 0u64
+        write(mut b, "trip")
+        assert b.finder.hits == [1u64].to_vec()
+        b.key(0x08u64, true, false)
+        // The same name, no name, and Esc change nothing.
+        b.finder.chosen = 1u64
+        b.key(0x71u64, false, false)
+        b.key(0x0Du64, false, false)
+        assert b.wanted == .Nothing && b.finder.naming == 0u64
+        b.key(0x71u64, false, false)
+        b.key(0x08u64, false, false)
+        b.key(0x0Du64, false, false)
+        assert b.wanted == .Nothing && b.finder.naming == 0u64
+        b.key(0x71u64, false, false)
+        write(mut b, "Other")
+        b.key(0x1Bu64, false, false)
+        assert b.wanted == .Nothing && b.finder.naming == 0u64 && b.finding() && stale(mut b, mut px) == 0u64
+        // A click elsewhere keeps what was typed.
+        b.key(0x71u64, false, false)
+        write(mut b, "Other")
+        b.down(at(900.0, 620.0), false)
+        b.up()
+        assert b.wanted == .Rename && b.new_name == codes_of("Other") && b.finding()
+        b.wanted = .Nothing
+        // Deleting is up to the window, which asks first.
+        b.finder.chosen = 2u64
+        b.key(0x2Eu64, false, false)
+        assert b.wanted == .Discard && b.picked_card == 2u64 && b.finder.cards.len() == 5u64
+        b.wanted = .Nothing
+        b.drop_card(2u64)
+        assert b.finder.cards.len() == 4u64 && b.finder.hits.len() == 4u64 && b.card_path(2u64) == "b3" && stale(mut b, mut px) == 0u64
+        for _ in 0..4u64 { b.drop_card(0u64) }
+        for key in [0x2Eu64, 0x71u64, 0x0Du64] { b.key(key, false, false) }
+        assert b.wanted == .Nothing && b.finding() && stale(mut b, mut px) == 0u64
+    }
+}

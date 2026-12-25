@@ -60,7 +60,8 @@ priv fn show_boards(mut b: board.Board, home: Home, mut fonts: Fonts, place: boa
     let paths: Vec<str> = []
     for e in (try std.sys.Fs.list(home.dir)).ok() ?? [] {
         let path = "${home.dir}\\${e.name}"
-        if is_untitled(home, path) { paths.push(path) }
+        // Not the damaged ones it has put aside.
+        if has_ending(path, ".lyne") && !path.contains("-unreadable-") { paths.push(path) }
     }
     for line in ((try std.sys.Fs.read_text("${home.dir}\\boards.txt")).ok() ?? "").lines() { if !line.is_empty() { paths.push(line.clone()) } }
     let cards: Vec<board.Card> = [card_for(home, home.path, "")]
@@ -99,4 +100,116 @@ priv fn read_card(mut b: board.Board, mut fonts: Fonts) needs { lyne.win.Sys, ly
     }
     b.fill_card(i, move found)
     for c in b.card_letters(i) { teach(mut b, mut fonts, board.INTERFACE + c) }
+}
+
+// ---- Renaming and deleting ----
+
+/// Takes a board off the list of named ones.
+priv fn forget_board(dir: str, path: str) needs { std.sys.Fs } {
+    let known = (try std.sys.Fs.read_text("${dir}\\boards.txt")).ok() ?? ""
+    let list = ""
+    for line in known.lines() {
+        if line.is_empty() || same_path(line, path) { continue }
+        list = if list.is_empty() { line.clone() } else { "${list}\n${line}" }
+    }
+    if list != known { let _ = try std.sys.Fs.write_atomic("${dir}\\boards.txt", std.bytes.of_str(list)) }
+}
+
+priv fn text_of(codes: Vec<u32>) -> str {
+    let out: Vec<u8> = []
+    for i in 0..codes.len() { push_utf8(mut out, codes[i]) }
+    (try std.text.from_utf8(out)).ok() ?? ""
+}
+
+/// Why Windows wouldn't take `name` for a file, or "".
+priv fn wrong_with(name: str) -> str {
+    if name.is_empty() { return "A name needs at least one letter." }
+    if name.len() > 120u64 { return "That name is too long." }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        for bad in [0x5Cu8, 0x2Fu8, 0x3Au8, 0x2Au8, 0x3Fu8, 0x22u8, 0x3Cu8, 0x3Eu8, 0x7Cu8] { if c == bad { return "A name can't have any of these in it:\n\n\\ / : * ? \" < > |" } }
+        if c < 32u8 { return "A name can't have line breaks in it." }
+    }
+    if name.byte(name.len() - 1u64) == 0x2Eu8 { return "A name can't end with a full stop." }
+    // Names Windows keeps for devices, also with an ending.
+    let stem = name[0u64..name.find(".") ?? name.len()]
+    for taken in ["con", "prn", "aux", "nul"] { if same_path(stem, taken) { return "Windows keeps that name for itself." } }
+    if stem.len() == 4u64 && (has(stem, 0u64, "com") || has(stem, 0u64, "lpt")) && stem.byte(3u64) >= 0x30u8 && stem.byte(3u64) <= 0x39u8 { return "Windows keeps that name for itself." }
+    ""
+}
+
+/// Gives the chosen board the name that was typed. Returns whether it is the one on screen.
+priv fn rename_board(hwnd: u64, mut b: board.Board, mut home: Home, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    let i = b.picked_card
+    let old = b.card_path(i)
+    let name = text_of(b.new_name)
+    let wrong = wrong_with(name)
+    if !wrong.is_empty() { tell(hwnd, wrong); return false }
+    let here = i == 0u64
+    if here && (!home.safe || !save(home, b, place)) {
+        tell(hwnd, "This board isn't saved yet, so it can't be renamed.")
+        return false
+    }
+    let next = "${old[0u64..name_at(old)]}${name}.lyne"
+    if is_untitled(home, next) { tell(hwnd, "lyne uses names like that for boards without one. Please pick another."); return false }
+    // Only small letters becoming big ones, or the other way round, is no clash.
+    if !same_path(old, next) && (std.sys.Fs.exists(next) ?? true) {
+        tell(hwnd, "There is a board with that name already.")
+        return false
+    }
+    if (try std.sys.Fs.rename(old, next)).is_err() {
+        tell(hwnd, "The board couldn't be renamed. Another program may be using it.")
+        return false
+    }
+    forget_board(home.dir, old)
+    note_board(home.dir, next)
+    b.card_renamed(i, next, name_of(next))
+    if here {
+        home.path = next.clone()
+        let _ = remember(home.dir, next)
+    }
+    here
+}
+
+/// Moves a file to the Recycle Bin. Windows asks first if there is none on that drive.
+priv fn recycle(hwnd: u64, path: str) -> bool needs { lyne.win.Sys, std.Unsafe } {
+    let library = lyne.win.Sys.load(wide("shell32.dll"))
+    if library == 0u64 { return false }
+    let name: Vec<u8> = std.bytes.of_str("SHFileOperationW")
+    name.push(0u8)
+    let act = lyne.win.Sys.address(library, name)
+    if act == 0u64 { return false }
+    // The list of files ends with two NULs.
+    let list = wide("${path}|")
+    std.ffi.MutPtr.from_raw<u16>(list).write_at(wide_length(list) - 1u64, 0u16)
+    // SHFILEOPSTRUCTW, as 64-bit words: delete, with undo, and no questions but that one.
+    let form = lyne.win.Sys.alloc(0x40u32, 56u64)
+    let words = std.ffi.MutPtr.from_raw<u64>(form)
+    words.write_at(0u64, hwnd)
+    words.write_at(1u64, 3u64)
+    words.write_at(2u64, list)
+    words.write_at(4u64, 0x4454u64)
+    let went = lyne.win.Sys.call(act, form, 0u32, 0u64, 0i64).to_u64() & 0xFFFFFFFFu64
+    went == 0u64 && (words.read_at(4u64) >> 32u64) == 0u64
+}
+
+/// Puts the chosen board in the Recycle Bin, once the user agrees. Returns whether that left a new
+/// board on screen.
+priv fn discard_board(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: Fonts, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    let i = b.picked_card
+    let path = b.card_path(i)
+    let title = text_of(b.card_title(i))
+    if lyne.win.Sys.say(hwnd, wide("Move this board to the Recycle Bin?\n\n${title}"), wide("lyne"), 0x124u32) != 6i32 { return false }
+    let here = i == 0u64
+    if here {
+        // Another board takes its place first. A blank one without a name is as good as deleted.
+        if !see_to(hwnd, mut b, mut home, mut fonts, .New, "", place) { return false }
+    }
+    if !recycle(hwnd, path) {
+        tell(hwnd, "The board couldn't be deleted. Another program may be using it.")
+        return here
+    }
+    forget_board(home.dir, path)
+    if here { show_boards(mut b, home, mut fonts, place) } else { b.drop_card(i) }
+    here
 }

@@ -3,7 +3,7 @@
 namespace board
 
 @derive(Copy, Eq)
-priv enum Sheet { Nothing, Main, Shapes, Tools, Look, Actions, Keys }
+priv enum Sheet { Nothing, Main, Shapes, Tools, Look, Actions, Keys, Card }
 
 /// The shapes behind the shapes button, by their buttons.
 priv const STRIP: [u64; 10] = [3, 4, 5, 21, 22, 23, 24, 25, 26, 8]
@@ -21,7 +21,8 @@ priv fn is_stock(kind: Kind) -> bool { kind == .Rect || kind == .Ellipse || kind
 /// The rows of a list, from top to bottom.
 priv fn rows(b: Board) -> Vec<u64> {
     if b.sheet == .Main { return [NEW, BOARDS, OPEN, SAVE, EXPORT, GAP, GRID, THEME, GAP, KEYS].to_vec() }
-    if b.sheet == .Tools { return [10u64, PHOTO, LASER_TOOL, HAND].to_vec() }
+    if b.sheet == .Tools { return [10u64, PHOTO, SNIP, LASER_TOOL, HAND].to_vec() }
+    if b.sheet == .Card { return [OPEN_CARD, RENAME, GAP, DISCARD].to_vec() }
     if b.sheet != .Actions { return [] }
     if b.editing != 0u32 { return [CUT, COPY, PASTE].to_vec() }
     let n = picked_count(b)
@@ -94,7 +95,7 @@ priv fn sheet_area(b: Board) -> Area {
         let (name, keys) = parted(button_name(b, ids[i]))
         w = high(w, said(b, name, LIST_SIZE) + said(b, keys, LIST_SIZE - 1.0))
     }
-    w = high((w + 58.0 + (if b.sheet == .Actions { 0.0 } else { 30.0 })).ceil(), 190.0)
+    w = high((w + 58.0 + (if b.sheet == .Actions || b.sheet == .Card { 0.0 } else { 30.0 })).ceil(), 190.0)
     if b.sheet == .Main {
         let from = bar_button(b, MENU)
         return fitted(b, from.x0 - 6.0 * k, from.y1 + 14.0 * k, w, h)
@@ -182,7 +183,8 @@ priv fn close_sheet(mut b: Board) {
 
 /// The right mouse button: what can be done with the shape there, or with the board.
 pub fn Board.context(mut b: Board, p: Pt) {
-    if b.finder.open || b.drag != .None { return }
+    if b.finder.open { finder_context(mut b, p); return }
+    if b.drag != .None { return }
     hide_tip(mut b)
     let on_bar = hit(b, p) != 0u64
     close_sheet(mut b)
@@ -249,13 +251,13 @@ priv fn add_sheet(b: Board, a: Area, mut scene: ink.Scene) {
             continue
         }
         let x = at.x0 + 10.0 * k
-        if b.sheet != .Actions {
+        if b.sheet != .Actions && b.sheet != .Card {
             add_icon(b, id, Area { x0: x, y0: at.y0, x1: x + 20.0 * k, y1: at.y1 }, t, mut scene)
             x += 30.0 * k
         }
         let (name, keys) = parted(button_name(b, id))
         let y = (at.y0 + at.y1) * 0.5 + 4.6 * k
-        say(b, name, Pt { x, y }, LIST_SIZE, if active { t.lit } else if id == DELETE { ink_of(b, 2u32) } else { t.plain }, a, true, mut scene)
+        say(b, name, Pt { x, y }, LIST_SIZE, if active { t.lit } else if id == DELETE || id == DISCARD { ink_of(b, 2u32) } else { t.plain }, a, true, mut scene)
         say(b, keys, Pt { x: at.x1 - 10.0 * k - said(b, keys, LIST_SIZE - 1.0) * k, y }, LIST_SIZE - 1.0, if active { t.lit } else { t.dim }, a, true, mut scene)
     }
 }

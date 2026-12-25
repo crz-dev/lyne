@@ -73,6 +73,10 @@ priv const GROUP: u64 = 87
 priv const UNGROUP: u64 = 88
 priv const COPY_PICTURE: u64 = 89
 priv const FIT: u64 = 90
+priv const OPEN_CARD: u64 = 91
+priv const RENAME: u64 = 92
+priv const DISCARD: u64 = 93
+priv const SNIP: u64 = 94
 /// A divider between buttons, and the parts of a bar that are not a button.
 priv const GAP: u64 = 99
 priv const BAR: u64 = 1000
@@ -105,6 +109,7 @@ priv fn button_name(b: Board, id: u64) -> str {
         65 => "Thickness, line and fill", 66 => "More actions"
         81 => "Cut   Ctrl X", 82 => "Copy   Ctrl C", 83 => "Paste   Ctrl V", 84 => "Select all   Ctrl A", 85 => "Bring to front   ]", 86 => "Send to back   ["
         87 => "Group   Ctrl G", 88 => "Ungroup   Ctrl Shift G", 89 => "Copy as a picture   Ctrl Shift C", 90 => "Show everything   Shift 1"
+        91 => "Open   Enter", 92 => "Rename   F2", 93 => "Delete   Del", 94 => "Part of the screen"
         51 => "No fill", 52 => "Shaded", 53 => "Solid"
         54 => "Small", 55 => "Medium", 56 => "Large"
         57 => "Hand-drawn", 58 => "Clean", 59 => "Dashed"
@@ -340,6 +345,7 @@ priv fn press(mut b: Board, id: u64) {
         87 => make_group(mut b)
         88 => ungroup(mut b)
         90 => zoom_to_fit(mut b)
+        94 => ask(mut b, .Snip)
         _ => {}
     }
 }
@@ -886,6 +892,11 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
         35 => {
             icon(o, k, [5.5, 10.0, 14.5, 10.0], 0.8, c, mut scene)
             icon(o, k, [10.0, 5.5, 10.0, 14.5], 0.8, c, mut scene)
+        }
+        94 => {
+            for corner in [[3.0f32, 7.0, 3.0, 4.0, 4.0, 3.0, 7.0, 3.0], [13.0, 3.0, 16.0, 3.0, 17.0, 4.0, 17.0, 7.0], [17.0, 13.0, 17.0, 16.0, 16.0, 17.0, 13.0, 17.0], [7.0, 17.0, 4.0, 17.0, 3.0, 16.0, 3.0, 13.0]] { icon(o, k, corner, 0.8, c, mut scene) }
+            icon(o, k, [10.0, 7.2, 10.0, 12.8], 0.8, c, mut scene)
+            icon(o, k, [7.2, 10.0, 12.8, 10.0], 0.8, c, mut scene)
         }
         16 | 66 => for x in [4.0f32, 10.0, 16.0] { icon(o, k, [x, 10.0, x, 10.0], 1.5, c, mut scene) }
         76 => {
