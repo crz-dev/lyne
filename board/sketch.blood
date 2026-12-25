@@ -255,7 +255,7 @@ priv fn outline(kind: Kind, a: Pt, z: Pt) -> Vec<Pt> {
             let x = a.x + w * 0.2
             rounded([Pt { x: a.x, y: a.y }, Pt { x: z.x, y: a.y }, Pt { x: z.x, y }, Pt { x: x + t, y }, Pt { x: x - t * 0.35, y: z.y }, Pt { x, y }, Pt { x: a.x, y }].to_vec(), low(low(w, h * 0.76) * 0.2, 16.0))
         }
-        _ => rounded([a, Pt { x: z.x, y: a.y }, z, Pt { x: a.x, y: z.y }].to_vec(), if kind == .Note { low(small * 0.05, 5.0) } else { low(small * 0.2, 18.0) })
+        _ => rounded([a, Pt { x: z.x, y: a.y }, z, Pt { x: a.x, y: z.y }].to_vec(), if kind == .Note || kind == .Frame { low(small * 0.05, 5.0) } else { low(small * 0.2, 18.0) })
     }
 }
 
@@ -438,7 +438,9 @@ priv fn letter_at(mut s: Shape, glyphs: Map<u32, Glyph>) -> bool {
     let along = s.kind.straight()
     let label = s.kind.closed() || along
     let n = s.text.len()
-    if (label && n == 0u64) || (!label && s.kind != .Text) { return true }
+    // The name of a frame stands on top of it.
+    let named = s.kind == .Frame
+    if (label && n == 0u64) || (!label && !named && s.kind != .Text) { return true }
     // Words on a line sit around its middle.
     let box = if along { around(halfway_of(s), 0.0) } else { page(s.kind, s.a, s.z) }
     let most: f32 = if along { high(apart(s.a, s.z) * 0.6, 160.0) } else if label { high(box.x1 - box.x0, s.fit) } else { 1.0e9 }
@@ -490,7 +492,7 @@ priv fn letter_at(mut s: Shape, glyphs: Map<u32, Glyph>) -> bool {
     widths.push(x)
     let rows = starts.len()
     let tall = rows.to_f32() * LINE_HEIGHT * s.fit
-    let top = if label { (box.y0 + box.y1 - tall) * 0.5 } else { s.a.y }
+    let top = if label { (box.y0 + box.y1 - tall) * 0.5 } else if named { s.a.y - tall - s.fit * 0.08 } else { s.a.y }
     let widest: f32 = 0.0
     for row in 0..rows {
         widest = high(widest, widths[row])
@@ -503,7 +505,7 @@ priv fn letter_at(mut s: Shape, glyphs: Map<u32, Glyph>) -> bool {
             if i < n && code != 10u32 { x += wide(glyphs, code) * s.fit }
         }
     }
-    if !label { s.z = Pt { x: s.a.x + high(widest, s.fit * 0.3), y: s.a.y + tall } }
+    if !label && !named { s.z = Pt { x: s.a.x + high(widest, s.fit * 0.3), y: s.a.y + tall } }
     !cut && tall <= box.y1 - box.y0
 }
 
@@ -570,6 +572,12 @@ priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
                 }
             }
         }
+    } else if s.kind == .Frame {
+        let line = outline(s.kind, s.a, s.z)
+        for i in 0..line.len() { s.path.push(Node { x: line[i].x, y: line[i].y, r: 0.75, lift: i == 0u64 }) }
+        // A bigger frame is looked at from further away.
+        s.font = limit(low(s.z.x - s.a.x, (s.z.y - s.a.y) * 1.6) * 0.034, 15.0, 90.0)
+        letter(mut s, glyphs)
     } else if s.kind == .Note {
         for p in outline(s.kind, s.a, s.z) { s.area.push(p) }
         letter(mut s, glyphs)

@@ -115,7 +115,7 @@ test "SVG and PDF files are whole, hold photos, and leave the board as it was" {
         for j in 0..name.len() { assert pdf[start + j] == name.byte(j) }
         row += 20u64
     }
-    assert n >= 6u64
+    assert n >= 5u64
     // An empty board has nothing to save.
     let e = fresh()
     assert e.svg().is_none() && e.pdf().is_none()

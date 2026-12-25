@@ -1,0 +1,219 @@
+namespace board
+
+/// A frame from 200, 150 to 600, 450 with a box in it, and one box beside it.
+priv fn framed_board() -> Board {
+    let b = fresh()
+    draw(mut b, .Rect, at(260.0, 220.0), at(360.0, 300.0))
+    draw(mut b, .Rect, at(700.0, 220.0), at(800.0, 300.0))
+    draw(mut b, .Frame, at(200.0, 150.0), at(600.0, 450.0))
+    b.key(0x1Bu64, false, false)
+    b.key(0x1Bu64, false, false)
+    b
+}
+
+test "a frame is drawn, named, and takes along what lies in it" {
+    provide { std.tasks.PoolTasks } {
+        let b = framed_board()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        assert b.shapes.len() == 3u64 && b.shapes[2].kind == .Frame && frame_number(b.shapes[2].text) == 1u32
+        assert stale(mut b, mut px) == 0u64 && picked_count(b) == 0u64
+        // An empty spot in it is as good as any other: only the edge and the name pick it.
+        click(mut b, at(500.0, 400.0))
+        assert picked_count(b) == 0u64
+        click(mut b, at(200.0, 400.0))
+        assert only_frames(b) && framed(b).is_some() && stale(mut b, mut px) == 0u64
+        // By its edge, with the box inside but not the one outside.
+        b.down(at(200.0, 400.0), false)
+        for i in 1..=10u64 {
+            b.moved(at(200.0 + i.to_f32() * 9.0, 400.0 + i.to_f32() * 7.0))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
+        let by = Pt { x: b.shapes[2].a.x - 200.0, y: b.shapes[2].a.y - 150.0 }
+        assert by.x > 80.0 && by.y > 60.0
+        assert near(b.shapes[0].a.x, 260.0 + by.x) && near(b.shapes[0].a.y, 220.0 + by.y) && near(b.shapes[1].a.x, 700.0)
+        for i in 0..3u64 { assert !b.shapes[i].along }
+        assert stale(mut b, mut px) == 0u64
+        // One step takes it all back.
+        b.undo()
+        assert near(b.shapes[0].a.x, 260.0) && near(b.shapes[2].a.x, 200.0) && !b.shapes[0].along && stale(mut b, mut px) == 0u64
+        b.redo()
+        assert near(b.shapes[0].a.x, 260.0 + by.x) && stale(mut b, mut px) == 0u64
+        b.undo()
+        // Arrow keys too, and giving up on a drag.
+        b.key(0x1Bu64, false, false)
+        click(mut b, at(200.0, 400.0))
+        b.key(0x27u64, false, true)
+        assert near(b.shapes[0].a.x, 270.0) && near(b.shapes[2].a.x, 210.0)
+        b.down(at(210.0, 400.0), false)
+        b.moved(at(300.0, 500.0))
+        b.key(0x1Bu64, false, false)
+        assert near(b.shapes[0].a.x, 270.0) && !b.shapes[0].along && stale(mut b, mut px) == 0u64
+        // Sizing changes the frame alone.
+        b.down(at(616.0, 456.0), false)
+        b.moved(at(660.0, 490.0))
+        b.up()
+        assert b.shapes[2].z.x > 640.0 && near(b.shapes[0].a.x, 270.0) && near(b.shapes[0].z.x, 370.0) && stale(mut b, mut px) == 0u64
+    }
+}
+
+test "the name of a frame can be changed but not lost" {
+    provide { std.tasks.PoolTasks } {
+        let b = framed_board()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        let l = middle(label_box(b.shapes[2]))
+        b.double(l)
+        assert b.typing()
+        write(mut b, "Intro")
+        assert stale(mut b, mut px) == 0u64 && style_ids(b).len() == 0u64
+        // Enter ends it, as there is only one line.
+        b.key(0x0Du64, false, false)
+        assert !b.typing() && b.shapes[2].text == codes_of("Intro") && b.shapes[2].on && stale(mut b, mut px) == 0u64
+        b.key(0x71u64, false, false)
+        assert b.typing()
+        b.key(0x08u64, false, false)
+        assert b.shapes[2].text.len() == 0u64 && stale(mut b, mut px) == 0u64
+        // A click inside the frame is not about its name.
+        click(mut b, at(500.0, 400.0))
+        assert !b.typing() && b.shapes[2].text == codes_of("Intro") && stale(mut b, mut px) == 0u64
+        b.undo()
+        assert frame_number(b.shapes[2].text) == 1u32
+        // The next one gets the next number.
+        draw(mut b, .Frame, at(650.0, 350.0), at(850.0, 500.0))
+        assert b.typing() && frame_number(b.shapes[3].text) == 2u32
+        b.paste_text(codes_of("one\ntwo"))
+        assert stale(mut b, mut px) == 0u64
+    }
+}
+
+test "copying, cutting and removing frames" {
+    provide { std.tasks.PoolTasks } {
+        let b = framed_board()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        click(mut b, at(200.0, 400.0))
+        b.key(0x44u64, true, false)
+        assert b.shapes.len() == 5u64 && picked_count(b) == 2u64 && framed(b).is_some() && stale(mut b, mut px) == 0u64
+        // The copy goes beside it, and moves as one: no part of it twice, and nothing it was made from.
+        assert near(b.shapes[4].a.x, 1080.0) && b.gliding()
+        for _ in 0..100u64 { b.step(16.0) }
+        assert stale(mut b, mut px) == 0u64
+        b.key(0x27u64, false, true)
+        assert near(b.shapes[3].a.x, 1150.0) && near(b.shapes[4].a.x, 1090.0) && near(b.shapes[1].a.x, 700.0)
+        // With Alt a copy is left behind, on top of the first until it is moved.
+        let c = framed_board()
+        click(mut c, at(200.0, 400.0))
+        c.alt = true
+        drag(mut c, at(200.0, 400.0), at(320.0, 440.0))
+        c.alt = false
+        assert c.shapes.len() == 5u64 && near(c.shapes[0].a.x, 260.0) && near(c.shapes[2].a.x, 200.0) && c.shapes[4].a.x > 300.0
+        assert b.copy_picked()
+        b.cut_picked()
+        assert b.shapes.len() == 3u64 && stale(mut b, mut px) == 0u64
+        // Removing a frame leaves what was in it.
+        b.cam = Pt {}
+        b.touch_all()
+        click(mut b, at(200.0, 400.0))
+        b.key(0x2Eu64, false, false)
+        assert b.shapes.len() == 2u64 && stale(mut b, mut px) == 0u64
+        b.paste()
+        assert b.shapes.len() == 4u64
+        // The eraser is for drawings.
+        b.key(0x1Bu64, false, false)
+        choose(mut b, .Eraser)
+        let e = b.shapes[3].a
+        drag(mut b, at(e.x, e.y + 200.0), at(e.x, e.y + 280.0))
+        assert b.shapes.len() == 4u64
+    }
+}
+
+test "a frame goes around what is picked, and lines up with others" {
+    provide { std.tasks.PoolTasks } {
+        let b = framed_board()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        click(mut b, at(700.0, 250.0))
+        b.context(at(700.0, 250.0))
+        assert on_sheet(b, KEEP) && !on_sheet(b, WRAP)
+        b.key(0x1Bu64, false, false)
+        wrap_picked(mut b)
+        let f = b.shapes[3].clone()
+        assert f.kind == .Frame && near(f.a.x, 700.0 - FRAME_ROOM) && near(f.z.y, 300.0 + FRAME_ROOM) && b.typing()
+        b.key(0x0Du64, false, false)
+        assert stale(mut b, mut px) == 0u64
+        // Both frames, to the top.
+        b.down(at(200.0, 400.0), false)
+        b.up()
+        b.shift = true
+        click(mut b, at(f.a.x, 280.0))
+        b.shift = false
+        assert picked_count(b) == 2u64 && parts(b).len() == 2u64
+        line_up(mut b, 3u64)
+        assert near(b.shapes[2].a.y, 150.0) && near(b.shapes[3].a.y, 150.0) && near(b.shapes[1].a.y, 150.0 + FRAME_ROOM) && near(b.shapes[0].a.y, 220.0)
+        assert stale(mut b, mut px) == 0u64
+    }
+}
+
+test "a frame is saved by itself, just as it looks" {
+    provide { std.tasks.PoolTasks } {
+        let b = framed_board()
+        // Something that reaches over the edge is cut off there.
+        draw(mut b, .Ellipse, at(540.0, 380.0), at(680.0, 480.0))
+        b.key(0x1Bu64, false, false)
+        let whole = b.picture()
+        assert whole is .Some(w) && w.w > 1200u64
+        // A click with the right button on an empty spot in it is enough.
+        b.context(at(500.0, 350.0))
+        assert on_sheet(b, EXPORT) && framed(b).is_some() && b.framed_name().len() == 7u64
+        b.key(0x1Bu64, false, false)
+        let .Some(p) = b.picture() else { assert false; return }
+        assert p.w == 800u64 && p.h == 600u64
+        // No edge and no name of its own: the outermost pixels are blank but for the ellipse.
+        let lit = 0u64
+        for x in 0..600u64 { if p.pixels[x] != b.paper() { lit += 1u64 } }
+        assert lit == 0u64
+        let cut = 0u64
+        for y in 0..p.h { if p.pixels[y * p.w + p.w - 1u64] != b.paper() { cut += 1u64 } }
+        assert cut > 0u64
+        let .Some(svg) = b.svg() else { assert false; return }
+        let text = (try std.text.from_utf8(svg)).ok() ?? ""
+        assert text.contains("viewBox=\"0 0 400 300\"")
+        // All of them, in reading order.
+        draw(mut b, .Frame, at(80.0, 470.0), at(180.0, 560.0))
+        b.key(0x1Bu64, false, false)
+        draw(mut b, .Frame, at(20.0, 160.0), at(180.0, 440.0))
+        b.key(0x1Bu64, false, false)
+        assert b.frame_count() == 3u64
+        b.pick_frame(0u64)
+        assert framed(b) is .Some(i) && i == 5u64
+        b.pick_frame(1u64)
+        assert framed(b) is .Some(i) && i == 2u64
+        b.pick_frame(2u64)
+        assert framed(b) is .Some(i) && i == 4u64
+        b.pick_none()
+        assert on_main(mut b, EXPORT_FRAMES)
+        // An empty frame is a blank page.
+        b.pick_frame(2u64)
+        assert b.picture().is_some()
+    }
+}
+
+priv fn on_main(mut b: Board, id: u64) -> bool {
+    toggle_sheet(mut b, .Main)
+    let there = on_sheet(b, id)
+    close_sheet(mut b)
+    there
+}
+
+test "frames are saved with the board" {
+    let b = framed_board()
+    use_tool(mut b, .Frame)
+    let bytes = encode(b, Place {})
+    let .Some(back) = decode(bytes.view_of(), 1.0) else { assert false; return }
+    assert back.board.tool == Tool.Draw { kind: .Frame } && back.board.shapes[2].kind == .Frame && back.board.shapes[2].text == b.shapes[2].text
+    assert drawn(back.board) == drawn(b)
+    // Excalidraw's come in as frames too.
+    let c = fresh()
+    let file = std.bytes.of_str("{\"type\":\"excalidraw\",\"elements\":[{\"id\":\"f\",\"type\":\"frame\",\"x\":10,\"y\":20,\"width\":300,\"height\":200,\"name\":\"Plan\"},{\"id\":\"g\",\"type\":\"frame\",\"x\":400,\"y\":20,\"width\":300,\"height\":200,\"name\":null}]}")
+    assert c.add_excalidraw(file) && c.shapes.len() == 2u64
+    assert c.shapes[0].kind == .Frame && c.shapes[0].text == codes_of("Plan") && frame_number(c.shapes[1].text) == 1u32
+    assert excalidraw_letters(file).len() > 15u64
+}

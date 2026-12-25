@@ -1,0 +1,182 @@
+namespace board
+
+/// One of everything, some of it turned, coloured, grouped, written on, and joined by arrows.
+priv fn rich_board() -> Board {
+    let b = fresh()
+    let x: f32 = 0.0
+    for kind in [Kind.Rect, Kind.Ellipse, Kind.Diamond, Kind.Triangle, Kind.Hexagon, Kind.Star, Kind.Cloud, Kind.Cylinder, Kind.Bubble, Kind.Note] {
+        b.style = Style { color: 2u32 + (x / 100.0).to_u32() % 6u32, fill: (x / 100.0).to_u32() % 3u32, size: (x / 100.0).to_u32() % 3u32 }
+        let s = Shape { kind, style: b.style, a: at(x, 0.0), z: at(x + 90.0, 80.0), text: codes_of("Hi \"${(x / 100.0).to_u64()}\"\\"), font: 12.0 }
+        if kind == .Ellipse || kind == .Cylinder { s.turn = 0.4 }
+        add_built(mut b, s)
+        x += 100.0
+    }
+    b.style = Style {}
+    b.key(0x1Bu64, false, false)
+    draw(mut b, .Pen, at(100.0, 200.0), at(300.0, 260.0))
+    b.style = Style { color: 4, size: 2 }
+    draw(mut b, .Marker, at(100.0, 300.0), at(300.0, 360.0))
+    b.style = Style { color: CUSTOM + 0x336699u32, line: 2 }
+    draw(mut b, .Line, at(400.0, 200.0), at(500.0, 300.0))
+    add_built(mut b, Shape { kind: .Text, a: at(600.0, 200.0), z: at(600.0, 200.0), text: codes_of("two\nlines"), font: 23.0 })
+    let r = b.shapes[0].id
+    let d = b.shapes[2].id
+    let bent = Shape { kind: .Arrow, a: at(45.0, 100.0), z: at(245.0, 100.0), bow: 0.4, from: Bind { id: r, u: 0.1, v: 0.5 }, to: Bind { id: d }, text: codes_of("goes"), font: 14.0 }
+    add_built(mut b, bent)
+    add_built(mut b, Shape { kind: .Arrow, style: Style { square: 1 }, a: at(45.0, 100.0), z: at(245.0, 100.0), from: Bind { id: r }, to: Bind { id: d } })
+    for i in 0..b.shapes.len() { if is_square(b.shapes[i]) { lay(mut b, i); build(mut b.shapes[i], b.glyphs) } }
+    follow(mut b)
+    a_photo(mut b, 60u64, 40u64)
+    unpick(mut b)
+    b
+}
+
+test "a board goes to Excalidraw and comes back" {
+    let b = rich_board()
+    let was = drawn(b)
+    let .Some(bytes) = b.excalidraw() else { assert false; return }
+    assert drawn(b) == was && is_excalidraw(bytes)
+    let c = fresh()
+    assert c.add_excalidraw(bytes)
+    // What Excalidraw has too comes back as it was.
+    let i = 0u64
+    for n in 0..3u64 {
+        let s = b.shapes[n]
+        let t = c.shapes[n]
+        assert t.kind == s.kind && near(t.a.x, s.a.x) && near(t.z.y, s.z.y) && near(t.turn, s.turn) && t.text == s.text && t.style == s.style
+        assert (t.font - s.font).abs() < 0.1
+    }
+    let kinds: Vec<Kind> = []
+    for n in 0..c.shapes.len() { kinds.push(c.shapes[n].kind) }
+    assert kinds.contains(.Marker) && kinds.contains(.Image) && kinds.contains(.Line)
+    let arrows = 0u64
+    for n in 0..c.shapes.len() {
+        let t = c.shapes[n]
+        if t.kind != .Arrow { continue }
+        assert t.from.id == c.shapes[0].id && t.to.id == c.shapes[2].id
+        if is_square(t) { assert t.text.len() == 0u64 } else { assert t.bow > 0.2 && t.text == codes_of("goes") }
+        arrows += 1u64
+    }
+    assert arrows == 2u64
+    for n in 0..c.shapes.len() {
+        if c.shapes[n].kind == .Text && c.shapes[n].text == codes_of("two\nlines") { i += 1u64 }
+        if c.shapes[n].kind == .Pen && c.shapes[n].pts.len() == b.shapes[10].pts.len() && c.shapes[n].style == b.shapes[10].style { i += 1u64 }
+        if c.shapes[n].kind == .Marker { assert c.shapes[n].style.size == 2u32 && c.shapes[n].style.color == 4u32 }
+    }
+    assert i == 2u64
+    // A cylinder became two lines and its words, which stay together.
+    let group = 0u64
+    for n in 0..c.shapes.len() { if c.shapes[n].text == b.shapes[7].text { for m in 0..c.shapes.len() { if c.shapes[m].group == c.shapes[n].group && c.shapes[n].group != 0u32 { group += 1u64 } } } }
+    assert group == 3u64
+    assert Board.new(1.0).excalidraw().is_none()
+}
+
+test "a frame goes to Excalidraw with what is in it, and nothing else" {
+    let b = framed_board()
+    b.context(at(500.0, 400.0))
+    b.key(0x1Bu64, false, false)
+    let .Some(bytes) = b.excalidraw() else { assert false; return }
+    let text = (try std.text.from_utf8(bytes)).ok() ?? ""
+    assert text.contains("\"name\":\"Frame 1\"") && text.contains("\"frameId\":\"s${b.shapes[2].id}\"")
+    let c = fresh()
+    assert c.add_excalidraw(bytes) && c.shapes.len() == 2u64 && c.shapes[1].kind == .Frame && near(c.shapes[0].a.x, 260.0)
+}
+
+test "a PDF has a page for every frame" {
+    let b = framed_board()
+    a_photo(mut b, 60u64, 40u64)
+    draw(mut b, .Frame, at(620.0, 150.0), at(860.0, 450.0))
+    b.key(0x1Bu64, false, false)
+    b.key(0x1Bu64, false, false)
+    let was = drawn(b)
+    let .Some(pdf) = b.frames_pdf() else { assert false; return }
+    assert drawn(b) == was && picked_count(b) == 0u64
+    let n = 0u64
+    let mark = "/Type/Page/"
+    for i in 0..pdf.len() - mark.len() {
+        let j = 0u64
+        while j < mark.len() && pdf[i + j] == mark.byte(j) { j += 1u64 }
+        if j == mark.len() { n += 1u64 }
+    }
+    assert n == 2u64
+    let none = Board.new(1.0)
+    assert none.frames_pdf().is_none()
+}
+
+test "the library keeps shapes and gives them back" {
+    provide { std.tasks.PoolTasks } {
+        let b = rich_board()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        for i in [0u64, 2u64, 14u64, b.shapes.len() - 1u64] { b.shapes[i].on = true }
+        choose(mut b, .Select)
+        let was = drawn(b)
+        press(mut b, KEEP)
+        assert b.wanted == .Keep
+        b.wanted = .Nothing
+        let .Some(item) = b.kept() else { assert false; return }
+        assert drawn(b) == was && b.glyphs.contains(65u32) && b.images.len() == 1u64 && item.name == "Hi \"0\"\\"
+        // Shown with its name ready to be changed.
+        b.show_shelf([Card { path: "s0", name: "Hi" }, Card { path: "s1", name: "Server" }].to_vec(), true)
+        assert b.on_shelf() && b.finder.naming == 1u64 && stale(mut b, mut px) == 0u64
+        write(mut b, "Pair")
+        b.key(0x0Du64, false, false)
+        assert b.wanted == .Rename && b.on_shelf()
+        b.wanted = .Nothing
+        b.card_renamed(0u64, "pair", "Pair")
+        b.named_shape()
+        assert !b.finding() && stale(mut b, mut px) == 0u64
+        // Leaving the name as it is, or Esc, brings the board back as well.
+        for key in [0x0Du64, 0x1Bu64] {
+            b.show_shelf([Card { path: "s0", name: "Hi" }].to_vec(), true)
+            b.key(key, false, false)
+            assert !b.finding() && b.wanted == .Nothing
+        }
+        // Later: the first card opens like any other, and no board is on screen among them.
+        b.key(0x42u64, false, false)
+        assert b.wanted == .Library
+        b.wanted = .Nothing
+        b.show_shelf([Card { path: "s0", name: "Hi", when: "Today" }, Card { path: "s1", name: "Server" }].to_vec(), false)
+        assert b.finder.naming == 0u64 && underline(b, 0u64, []) == codes_of("Today")
+        b.key(0x0Du64, false, false)
+        assert b.wanted == .Insert && b.picked_file == "s0" && b.finding()
+        b.wanted = .Nothing
+        // On another board, with letters and photo of its own.
+        let c = Board.new(1.0)
+        c.resize(1000.0, 640.0)
+        let .Some(saved) = decode(item.bytes.view_of(), 1.0) else { assert false; return }
+        assert saved.board.shapes.len() == 4u64
+        c.add_board(saved.board)
+        assert c.shapes.len() == 4u64 && picked_count(c) == 4u64 && c.photos.len() == 1u64 && c.unread().is_some() && c.glyphs.contains(72u32)
+        assert c.shapes[2].from.id == c.shapes[0].id && c.shapes[2].to.id == c.shapes[1].id
+        let m = middle(picked_box(c))
+        assert (m.x - 500.0).abs() < 20.0 && (m.y - 320.0).abs() < 20.0 && stale(mut c, mut px) == 0u64
+        c.undo()
+        assert c.shapes.len() == 0u64
+        // Empty, it says how to fill it.
+        c.show_shelf([], false)
+        for key in [0x0Du64, 0x2Eu64, 0x71u64, 0x28u64] { c.key(key, false, false) }
+        assert c.wanted == .Nothing && c.finding() && stale(mut c, mut px) == 0u64
+        let none = Board.new(1.0)
+        assert none.kept().is_none()
+    }
+}
+
+test "libraries from Excalidraw, old and new" {
+    let box = "{\"id\":\"r\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":80,\"height\":50,\"boundElements\":[{\"id\":\"t\",\"type\":\"text\"}]},{\"id\":\"t\",\"type\":\"text\",\"text\":\"zap\",\"containerId\":\"r\"}"
+    let new = "{\"type\":\"excalidrawlib\",\"version\":2,\"libraryItems\":[{\"id\":\"a\",\"name\":\"Socket\",\"elements\":[${box}]},{\"id\":\"b\",\"elements\":[${box}]},{\"id\":\"c\",\"elements\":[]}]}"
+    let old = "{\"type\":\"excalidrawlib\",\"version\":1,\"library\":[[${box}],[]]}"
+    let b = fresh()
+    assert is_excalidraw_library(std.bytes.of_str(new)) && !is_excalidraw(std.bytes.of_str(new)) && !is_excalidraw_library(std.bytes.of_str(SAMPLE))
+    assert excalidraw_letters(std.bytes.of_str(new)).len() == 3u64 && excalidraw_letters(std.bytes.of_str(old)).len() == 3u64
+    let items = b.library_items(std.bytes.of_str(new))
+    assert items.len() == 2u64 && items[0].name == "Socket" && items[1].name == "zap" && b.glyphs.contains(65u32)
+    let .Some(one) = decode(items[0].bytes.view_of(), 1.0) else { assert false; return }
+    assert one.board.shapes.len() == 1u64 && one.board.shapes[0].text.len() == 3u64
+    assert b.library_items(std.bytes.of_str(old)).len() == 1u64
+    let bytes = std.bytes.of_str(new)
+    let n = 0u64
+    while n < bytes.len() {
+        let _ = b.library_items(bytes[0..n])
+        n += 13u64
+    }
+}

@@ -1,5 +1,5 @@
 /// Opens Excalidraw files. lyne has fewer colours, line widths and patterns, so each becomes the
-/// nearest it has; what it has no counterpart for (links, opacity, frames' names) is left out.
+/// nearest it has; what it has no counterpart for (links, opacity) is left out.
 namespace board
 
 priv fn num(c: std.json.Cursor, key: str, other: f32) -> f32 {
@@ -22,14 +22,37 @@ pub fn is_excalidraw(bytes: [u8]) -> bool {
 pub fn excalidraw_letters(bytes: [u8]) -> Vec<u32> {
     let out: Vec<u32> = []
     let seen = Set.new<u32>()
-    let .Some(all) = std.json.Cursor.new(bytes).get_field("elements") ?? .None else { return out }
+    let root = std.json.Cursor.new(bytes)
+    if (root.get_field("elements") ?? .None) is .Some(all) { letters_in(all, mut seen, mut out) }
+    if (root.get_field("library") ?? .None) is .Some(found) {
+        let items = found
+        loop {
+            let .Some(item) = items.next_elem() ?? .None else { break }
+            letters_in(item, mut seen, mut out)
+        }
+    }
+    if (root.get_field("libraryItems") ?? .None) is .Some(found) {
+        let items = found
+        loop {
+            let .Some(item) = items.next_elem() ?? .None else { break }
+            if (item.get_field("elements") ?? .None) is .Some(all) { letters_in(all, mut seen, mut out) }
+        }
+    }
+    out
+}
+
+priv fn letters_in(list: std.json.Cursor, mut seen: Set<u32>, mut out: Vec<u32>) {
+    let all = list
     loop {
         let .Some(e) = all.next_elem() ?? .None else { break }
+        if string(e, "type").ends_with("frame") {
+            for c in text_of(string(e, "name")) { if seen.insert(c) { out.push(c) } }
+            for c in text_of(FRAME_LETTERS) { if seen.insert(c) { out.push(c) } }
+        }
         if string(e, "type") != "text" { continue }
         for c in text_of(string(e, "text")) { if seen.insert(c) { out.push(c) } }
         for c in text_of(string(e, "originalText")) { if seen.insert(c) { out.push(c) } }
     }
-    out
 }
 
 /// The characters lyne can show, with line ends as they are in lyne.
@@ -161,6 +184,14 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
     if !is_excalidraw(bytes) { return false }
     let root = std.json.Cursor.new(bytes)
     let .Some(all) = root.get_field("elements") ?? .None else { return false }
+    if !add_elements(mut b, root, all) { return false }
+    b.edits += 1u64
+    true
+}
+
+/// Adds the elements in `list`. Their pictures are in the file `root`.
+priv fn add_elements(mut b: Board, root: std.json.Cursor, list: std.json.Cursor) -> bool {
+    let all = list
     let ids = Map.new<str, u32>()
     let groups = Map.new<str, u32>()
     let ties: Vec<Tie> = []
@@ -202,7 +233,14 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
                 if pts.len() == 0u64 { continue }
                 let press: Vec<f32> = Vec.filled<f32>(pts.len(), 0.5)
                 press_in(e, mut press)
-                add_built(mut b, Shape { kind: .Pen, style: Style { fill: 0, line: 0, ..style }, group, pts, press })
+                let kind = Kind.Pen
+                if (e.get_field("customData") ?? .None) is .Some(own) {
+                    // From lyne itself.
+                    let size = num(own, "lyneSize", -1.0)
+                    if size >= 0.0 && size <= 2.0 { style.size = size.to_u32() }
+                    if own.bool_or("lyneMarker", false) ?? false { kind = .Marker }
+                }
+                add_built(mut b, Shape { kind, style: Style { fill: 0, line: 0, ..style }, group, pts, press })
             }
             "text" => {
                 let font = limit(num(e, "fontSize", 20.0) * 0.92, 4.0, 2000.0)
@@ -256,8 +294,14 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
                 let photo = keep_photo(mut b, move bytes)
                 add_built(mut b, Shape { kind: .Image, group, photo, a, z, turn, crop: crop_in(e) })
             }
+            "frame" | "magicframe" => {
+                if z.x - a.x < 0.5 || z.y - a.y < 0.5 { continue }
+                let text = text_of(string(e, "name"))
+                if text.len() == 0u64 { text = next_frame_name(b) }
+                add_built(mut b, Shape { kind: .Frame, style: Style { size: 0, line: 1 }, a, z, text })
+            }
             _ => {
-                let shape = match kind { "rectangle" => Kind.Rect, "ellipse" => Kind.Ellipse, "diamond" => Kind.Diamond, "frame" => Kind.Rect, "embeddable" => Kind.Rect, "iframe" => Kind.Rect, _ => { continue } }
+                let shape = match kind { "rectangle" => Kind.Rect, "ellipse" => Kind.Ellipse, "diamond" => Kind.Diamond, "embeddable" => Kind.Rect, "iframe" => Kind.Rect, _ => { continue } }
                 if z.x - a.x < 0.5 && z.y - a.y < 0.5 { continue }
                 add_built(mut b, Shape { kind: shape, style, group, a, z, turn })
             }
@@ -296,7 +340,6 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
         build(mut b.shapes[i], b.glyphs)
     }
     follow(mut b)
-    b.edits += 1u64
     true
 }
 

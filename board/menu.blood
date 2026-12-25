@@ -20,15 +20,16 @@ priv fn is_stock(kind: Kind) -> bool { kind == .Rect || kind == .Ellipse || kind
 
 /// The rows of a list, from top to bottom.
 priv fn rows(b: Board) -> Vec<u64> {
-    if b.sheet == .Main { return [NEW, BOARDS, OPEN, SAVE, EXPORT, GAP, GRID, THEME, GAP, KEYS].to_vec() }
-    if b.sheet == .Tools { return [10u64, PHOTO, SNIP, LASER_TOOL, HAND].to_vec() }
+    if b.sheet == .Main { return if b.frame_count() > 1u64 { [NEW, BOARDS, OPEN, SAVE, EXPORT, EXPORT_FRAMES, GAP, GRID, THEME, GAP, KEYS].to_vec() } else { [NEW, BOARDS, OPEN, SAVE, EXPORT, GAP, GRID, THEME, GAP, KEYS].to_vec() } }
+    if b.sheet == .Tools { return [10u64, FRAME, PHOTO, SNIP, LIBRARY, LASER_TOOL, HAND].to_vec() }
     if b.sheet == .Card { return [OPEN_CARD, RENAME, GAP, DISCARD].to_vec() }
     if b.sheet != .Actions { return [] }
     if b.editing != 0u32 { return [CUT, COPY, PASTE].to_vec() }
     let n = picked_count(b)
     if n == 0u64 { return [PASTE, ALL, FIT, GAP, GRID].to_vec() }
     if is_held(b) { return [LOCK, GAP, COPY, COPY_PICTURE, DUPLICATE].to_vec() }
-    let ids: Vec<u64> = [CUT, COPY, COPY_PICTURE, PASTE, DUPLICATE, GAP, FRONT, BACK].to_vec()
+    if framed(b).is_some() && only_frames(b) { return [RENAME, EXPORT, COPY_PICTURE, GAP, CUT, COPY, PASTE, DUPLICATE, GAP, LOCK, DELETE].to_vec() }
+    let ids: Vec<u64> = [CUT, COPY, COPY_PICTURE, DUPLICATE, GAP, FRONT, BACK].to_vec()
     let group = 0u32
     let together = true
     let first = true
@@ -39,6 +40,8 @@ priv fn rows(b: Board) -> Vec<u64> {
     }
     if parts(b).len() > 1u64 { ids.push(ALIGN) }
     if n > 1u64 { ids.push(if together && group != 0u32 { UNGROUP } else { GROUP }) }
+    if n > 1u64 { ids.push(WRAP) }
+    ids.push(KEEP)
     ids.push(LOCK)
     ids.push(GAP)
     ids.push(DELETE)
@@ -62,7 +65,13 @@ priv fn in_rows(b: Board) -> bool { b.sheet == .Look || b.sheet == .Align }
 
 // ---- Layout, in pixels ----
 
+/// Rows get lower where the window has no room for them.
 priv const ROW: f32 = 33.0
+priv fn row_of_list(b: Board, ids: Vec<u64>) -> f32 {
+    let gaps: f32 = 0.0
+    for i in 0..ids.len() { if ids[i] == GAP { gaps += 1.0 } }
+    low(ROW, (b.h / b.k - 28.0 - gaps * SPLIT) / high(ids.len().to_f32() - gaps, 1.0))
+}
 priv const SPLIT: f32 = 11.0
 priv const LIST_SIZE: f32 = 13.0
 
@@ -112,7 +121,7 @@ priv fn sheet_area(b: Board) -> Area {
     let w: f32 = 0.0
     let h: f32 = 12.0
     for i in 0..ids.len() {
-        h += if ids[i] == GAP { SPLIT } else { ROW }
+        h += if ids[i] == GAP { SPLIT } else { row_of_list(b, ids) }
         let (name, keys) = parted(button_name(b, ids[i]))
         w = high(w, said(b, name, LIST_SIZE) + said(b, keys, LIST_SIZE - 1.0))
     }
@@ -151,7 +160,7 @@ priv fn spots(b: Board) -> Vec<Spot> {
     let ids = rows(b)
     let y = a.y0 + 6.0 * k
     for i in 0..ids.len() {
-        let tall = (if ids[i] == GAP { SPLIT } else { ROW }) * k
+        let tall = (if ids[i] == GAP { SPLIT } else { row_of_list(b, ids) }) * k
         out.push(Spot { id: ids[i], at: Area { x0: a.x0 + 6.0 * k, y0: y, x1: a.x1 - 6.0 * k, y1: y + tall } })
         y += tall
     }
@@ -218,12 +227,14 @@ pub fn Board.context(mut b: Board, p: Pt) {
     if on_bar { return }
     let at = b.to_board(p)
     let within = false
-    if find(b, b.editing) is .Some(i) { within = inside(grown(b.shapes[i].bounds, 4.0 / b.zoom), at) }
+    if find(b, b.editing) is .Some(i) { within = inside(grown(writing_area(b.shapes[i]), 4.0 / b.zoom), at) }
     if !within {
         stop_typing(mut b)
         stop_crop(mut b)
         let there = shape_at(b, at, 1u64)
         if there.is_none() && !inside_picked(b, at) { there = locked_at(b, at) }
+        // An empty spot in a frame stands for that frame.
+        if there.is_none() && !inside_picked(b, at) { there = frame_at(b, at) }
         if there is .Some(i) {
             if !b.shapes[i].on {
                 choose(mut b, .Select)
@@ -330,7 +341,7 @@ priv fn caps_width(b: Board, keys: str) -> f32 {
     w - 5.0
 }
 
-priv const TOOL_KEYS: [(str, str); 12] = [("Select", "V"), ("Pen", "P"), ("Marker", "M"), ("Shapes", "S"), ("Rectangle, ellipse, diamond", "R O D"), ("Arrow, line", "A L"), ("Text", "T"), ("Post-it", "N"), ("Picture", "I"), ("Eraser", "E"), ("Laser pointer", "K"), ("Move around", "H")]
+priv const TOOL_KEYS: [(str, str); 12] = [("Select", "V"), ("Pen, marker", "P M"), ("Shapes", "S"), ("Rectangle, ellipse, diamond", "R O D"), ("Arrow, line", "A L"), ("Text", "T"), ("Post-it", "N"), ("Picture", "I"), ("Frame", "F"), ("Your library", "B"), ("Eraser, laser pointer", "E K"), ("Move around", "H")]
 priv const OTHER_KEYS: [(str, str); 12] = [("Move around", "Space -drag"), ("Zoom", "Ctrl -scroll"), ("Show everything", "Shift 1"), ("Undo, redo", "Ctrl Z Y"), ("Copy, paste, duplicate", "Ctrl C V D"), ("Group, lock", "Ctrl G L"), ("Line up edges", "Ctrl Shift -arrows"), ("To front, to back", "] ["), ("Write on a shape or arrow", "Enter"), ("Keep proportions", "Shift -drag"), ("All boards", "Ctrl F"), ("Save as a picture", "Ctrl E")]
 
 priv fn add_keys(b: Board, area: Area, t: Theme, a: Area, mut scene: ink.Scene) {

@@ -11,18 +11,18 @@ pub struct Area { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
 
 /// Their order is their number in save files: only add to the end.
 @derive(Copy, Eq, Show)
-pub enum Kind { Pen, Marker, Rect, Ellipse, Diamond, Triangle, Hexagon, Star, Cloud, Cylinder, Bubble, Line, Arrow, Text, Image, Note }
+pub enum Kind { Pen, Marker, Rect, Ellipse, Diamond, Triangle, Hexagon, Star, Cloud, Cylinder, Bubble, Line, Arrow, Text, Image, Note, Frame }
 
-priv const KINDS: [Kind; 16] = [Kind.Pen, Kind.Marker, Kind.Rect, Kind.Ellipse, Kind.Diamond, Kind.Triangle, Kind.Hexagon, Kind.Star, Kind.Cloud, Kind.Cylinder, Kind.Bubble, Kind.Line, Kind.Arrow, Kind.Text, Kind.Image, Kind.Note]
+priv const KINDS: [Kind; 17] = [Kind.Pen, Kind.Marker, Kind.Rect, Kind.Ellipse, Kind.Diamond, Kind.Triangle, Kind.Hexagon, Kind.Star, Kind.Cloud, Kind.Cylinder, Kind.Bubble, Kind.Line, Kind.Arrow, Kind.Text, Kind.Image, Kind.Note, Kind.Frame]
 
 priv fn number(k: Kind) -> u64 {
-    for i in 0..16u64 { if KINDS[i] == k { return i } }
+    for i in 0..17u64 { if KINDS[i] == k { return i } }
     0u64
 }
 
 /// Shapes that surround an area, so they can be filled, labelled and pointed at by arrows.
 pub fn Kind.closed(k: Kind) -> bool {
-    match k { .Pen => false, .Marker => false, .Line => false, .Arrow => false, .Text => false, .Image => false, _ => true }
+    match k { .Pen => false, .Marker => false, .Line => false, .Arrow => false, .Text => false, .Image => false, .Frame => false, _ => true }
 }
 
 /// Drawn within a box that can't be stretched one way only.
@@ -30,7 +30,7 @@ pub fn Kind.rigid(k: Kind) -> bool { k == .Text || k == .Image }
 
 pub fn Kind.straight(k: Kind) -> bool { k == .Line || k == .Arrow }
 /// Can hold words.
-pub fn Kind.writable(k: Kind) -> bool { k == .Text || k.closed() || k.straight() }
+pub fn Kind.writable(k: Kind) -> bool { k == .Text || k == .Frame || k.closed() || k.straight() }
 pub fn Kind.inked(k: Kind) -> bool { k == .Pen || k == .Marker }
 
 /// `color` picks from the palette, or is one of its own (see `CUSTOM`). `fill`: 0 none, 1 hatched, 2 solid. `size`: 0 to 2.
@@ -83,9 +83,10 @@ pub struct Shape {
     locked: bool = false
     from: Bind = Bind {}
     to: Bind = Bind {}
-    /// Picked for editing, and about to be erased. Neither is saved.
+    /// Picked for editing, about to be erased, and moving along with a frame. None of it is saved.
     on: bool = false
     fading: bool = false
+    along: bool = false
     /// Everything below is worked out from the above by `build`.
     bounds: Area = Area {}
     path: Vec<Node> = []
@@ -188,7 +189,7 @@ priv fn touches(s: Shape, p: Pt, slack: f32) -> u64 {
         let m = if i == 0u64 || n.lift { n } else { s.path[i - 1u64] }
         if off_line(p, m, n) <= n.r + slack { return 2u64 }
     }
-    if s.kind.straight() && s.text.len() > 0u64 && inside(label_box(s), p) { return 2u64 }
+    if (s.kind.straight() || s.kind == .Frame) && s.text.len() > 0u64 && inside(label_box(s), p) { return 2u64 }
     if !s.kind.closed() || !encloses(s.area, p) { return 0u64 }
     if s.style.fill != 0u32 { return 2u64 }
     for i in 0..s.letters.len() {

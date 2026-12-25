@@ -39,6 +39,8 @@ priv const ERASER: u64 = 12
 priv const PHOTO: u64 = 13
 priv const LASER_TOOL: u64 = 15
 priv const TOOLS: u64 = 16
+priv const FRAME: u64 = 17
+priv const LIBRARY: u64 = 18
 priv const EXTRAS: u64 = 21
 priv const UNDO: u64 = 31
 priv const REDO: u64 = 32
@@ -54,6 +56,7 @@ priv const SAVE: u64 = 73
 priv const BOARDS: u64 = 74
 priv const MENU: u64 = 75
 priv const KEYS: u64 = 76
+priv const EXPORT_FRAMES: u64 = 77
 priv const INKS: u64 = 41
 /// Behind the palette, every other colour.
 priv const DYES: u64 = 49
@@ -66,6 +69,8 @@ priv const LOCK: u64 = 63
 priv const CROP: u64 = 64
 priv const STYLE: u64 = 65
 priv const ACTIONS: u64 = 66
+priv const WRAP: u64 = 67
+priv const KEEP: u64 = 68
 priv const CUT: u64 = 81
 priv const COPY: u64 = 82
 priv const PASTE: u64 = 83
@@ -99,7 +104,7 @@ priv fn extra_index(k: Kind) -> u64 {
 priv fn kind_of(b: Board, id: u64) -> Option<Kind> {
     match id {
         3 => .Some(Kind.Rect), 4 => .Some(Kind.Ellipse), 5 => .Some(Kind.Diamond), 6 => .Some(b.extra)
-        7 => .Some(Kind.Arrow), 8 => .Some(Kind.Line), 9 => .Some(Kind.Pen), 10 => .Some(Kind.Marker), 11 => .Some(Kind.Text), 14 => .Some(Kind.Note)
+        7 => .Some(Kind.Arrow), 8 => .Some(Kind.Line), 9 => .Some(Kind.Pen), 10 => .Some(Kind.Marker), 11 => .Some(Kind.Text), 14 => .Some(Kind.Note), 17 => .Some(Kind.Frame)
         _ => if id >= EXTRAS && id < EXTRAS + 6u64 { .Some(EXTRA_KINDS[id - EXTRAS]) } else { .None }
     }
 }
@@ -108,15 +113,15 @@ priv fn button_name(b: Board, id: u64) -> str {
     match id {
         1 => "Select   V", 2 => "Move around   H", 3 => "Rectangle   R", 4 => "Ellipse   O"
         5 => "Diamond   D", 6 => "Shapes   S", 7 => "Arrow   A", 8 => "Line   L"
-        9 => "Pen   P", 10 => "Marker   M", 11 => "Text   T", 13 => "Picture   I", 12 => "Eraser   E", 14 => "Post-it   N", 15 => "Laser pointer   K", 16 => "More tools"
+        9 => "Pen   P", 10 => "Marker   M", 11 => "Text   T", 13 => "Picture   I", 12 => "Eraser   E", 14 => "Post-it   N", 15 => "Laser pointer   K", 16 => "More tools", 17 => "Frame   F", 18 => "Library   B"
         21 => "Triangle", 22 => "Hexagon", 23 => "Star", 24 => "Cloud", 25 => "Cylinder", 26 => "Speech bubble"
         31 => "Undo   Ctrl Z", 32 => "Redo   Ctrl Y", 33 => "Zoom out   Ctrl -", 34 => "Back to 100%   Ctrl 0", 35 => "Zoom in   Ctrl +"
         36 => if b.dots { "Hide the dots   G" } else { "Show dots   G" }, 37 => if b.light { "Dark theme" } else { "Light theme" }
         38 => "Save as a picture   Ctrl E", 71 => "New board   Ctrl N", 72 => "Open a file   Ctrl O", 73 => "Name and save   Ctrl S", 74 => "All boards   Ctrl F", 75 => "Menu", 76 => "Keyboard shortcuts   ?"
-        65 => "Thickness, line and fill", 66 => "More actions"
+        65 => "Thickness, line and fill", 66 => "More actions", 67 => "Put in a frame", 68 => "Add to library", 77 => "Save every frame"
         81 => "Cut   Ctrl X", 82 => "Copy   Ctrl C", 83 => "Paste   Ctrl V", 84 => "Select all   Ctrl A", 85 => "Bring to front   ]", 86 => "Send to back   ["
         87 => "Group   Ctrl G", 88 => "Ungroup   Ctrl Shift G", 89 => "Copy as a picture   Ctrl Shift C", 90 => "Show everything   Shift 1"
-        91 => "Open   Enter", 92 => "Rename   F2", 93 => "Delete   Del", 94 => "Part of the screen"
+        91 => if b.finder.shelf { "Put on the board   Enter" } else { "Open   Enter" }, 92 => "Rename   F2", 93 => "Delete   Del", 94 => "Part of the screen"
         49 => "More colours", 95 => "Straight or bent", 96 => "Right angles", 97 => "Line up"
         101 => "Left edges   Ctrl Shift Left", 102 => "Centres", 103 => "Right edges   Ctrl Shift Right"
         104 => "Top edges   Ctrl Shift Up", 105 => "Middles", 106 => "Bottom edges   Ctrl Shift Down"
@@ -124,7 +129,7 @@ priv fn button_name(b: Board, id: u64) -> str {
         51 => "No fill", 52 => "Shaded", 53 => "Solid"
         54 => "Small", 55 => "Medium", 56 => "Large"
         57 => "Hand-drawn", 58 => "Clean", 59 => "Dashed"
-        61 => "Duplicate   Ctrl D", 62 => "Delete   Del"
+        61 => "Duplicate   Ctrl D", 62 => if only_frames(b) { "Remove the frame   Del" } else { "Delete   Del" }
         63 => if is_held(b) { "Unlock   Ctrl L" } else { "Lock   Ctrl L" }
         64 => if b.cropping != 0u32 { "Done   Enter" } else { "Crop   C" }
         _ => if id >= CELLS && id < USED + b.used.len() { hex_of(dye_of(b, id) - CUSTOM) } else { "" }
@@ -156,7 +161,7 @@ priv fn bar_area(b: Board, bar: Bar) -> Area { Area { x0: bar.x, y0: bar.y, x1: 
 /// What can be chosen for what is picked, or for the current tool: whether there is a colour and
 /// size at all, a kind of line, a fill, and a way for the line to go.
 priv fn traits(b: Board) -> (bool, bool, bool, bool) {
-    if b.editing != 0u32 { return (true, false, false, false) }
+    if find(b, b.editing) is .Some(i) { return (b.shapes[i].kind != .Frame, false, false, false) }
     let straight = false
     let styled = false
     let lined = false
@@ -164,8 +169,8 @@ priv fn traits(b: Board) -> (bool, bool, bool, bool) {
     if picked_count(b) > 0u64 {
         for i in 0..b.shapes.len() {
             let kind = b.shapes[i].kind
-            // Photos have none of these.
-            if !b.shapes[i].on || kind == .Image { continue }
+            // Photos and frames have none of these.
+            if !b.shapes[i].on || kind == .Image || kind == .Frame { continue }
             styled = true
             if kind == .Note { continue }
             if kind.closed() { closed = true }
@@ -174,6 +179,7 @@ priv fn traits(b: Board) -> (bool, bool, bool, bool) {
         }
         return (styled, lined, closed, straight)
     }
+    if (b.tool == Tool.Draw { kind: .Frame }) { return (false, false, false, false) }
     if b.tool is .Draw { kind } { return (true, !kind.inked() && kind != .Text && kind != .Note, kind.closed() && kind != .Note, kind.straight()) }
     (false, false, false, false)
 }
@@ -376,6 +382,11 @@ priv fn press(mut b: Board, id: u64) {
         86 => restack(mut b, false)
         87 => make_group(mut b)
         88 => ungroup(mut b)
+        67 => wrap_picked(mut b)
+        68 => ask(mut b, .Keep)
+        77 => ask(mut b, .Frames)
+        18 => ask(mut b, .Library)
+        92 => if framed(b) is .Some(i) { edit_text(mut b, i) }
         90 => zoom_to_fit(mut b)
         94 => ask(mut b, .Snip)
         _ => {}
@@ -541,6 +552,7 @@ priv fn add_shape(b: Board, s: Shape, a: Area, mut scene: ink.Scene) {
         if s.id != b.cropping || b.cropping == 0u32 { add_photo(b, s, fade, c, mut scene) }
         return
     }
+    if s.kind == .Frame { dye = theme(b).dim }
     if s.kind == .Note {
         add_note(b, s, fade, c, mut scene)
         dye = note_ink(s.style.color)
@@ -561,7 +573,7 @@ priv fn add_shape(b: Board, s: Shape, a: Area, mut scene: ink.Scene) {
     mark(mut scene, hatch_from, dye, 0.55 * fade, false, c, false)
     let from = scene.segs.len()
     add_path(b, s.path, a, 0.0, mut scene.segs)
-    mark(mut scene, from, dye, (if s.kind == .Marker { 0.36 } else { 1.0 }) * fade, false, c, false)
+    mark(mut scene, from, dye, (if s.kind == .Marker { 0.36 } else if s.kind == .Frame { 0.7 } else { 1.0 }) * fade, false, c, false)
     let size = s.fit * scale(b)
     let m = middle(box_of(s))
     for i in 0..s.letters.len() {
@@ -692,10 +704,13 @@ priv fn add_selection(b: Board, a: Area, mut scene: ink.Scene) {
     let f = picked_frame(b)
     let turn = picked_turn(b)
     add_frame(f, turn, 0.6 * k, t.accent, 0.9, mut scene)
-    let knob = turn_handle(b)
-    let top = turned(Pt { x: (f.x0 + f.x1) * 0.5, y: f.y0 }, middle(f), turn)
-    add_line([top.x, top.y, knob.x, knob.y], 0.6 * k, t.accent, 0.9, false, mut scene)
-    add_handle(knob, 5.0 * k, 5.0 * k, k, t, false, mut scene)
+    // Frames stay upright.
+    if !some_frame(b) {
+        let knob = turn_handle(b)
+        let top = turned(Pt { x: (f.x0 + f.x1) * 0.5, y: f.y0 }, middle(f), turn)
+        add_line([top.x, top.y, knob.x, knob.y], 0.6 * k, t.accent, 0.9, false, mut scene)
+        add_handle(knob, 5.0 * k, 5.0 * k, k, t, false, mut scene)
+    }
     for p in corners(f, turn) { add_handle(p, 4.5 * k, 2.5 * k, k, t, false, mut scene) }
 }
 
@@ -808,14 +823,14 @@ priv fn backing(b: Board, id: u64, t: Theme) -> u32 {
 
 /// The tool in use when it is one of those behind the button for more, which then shows it.
 priv fn stand_in(b: Board) -> u64 {
-    for id in [10u64, LASER_TOOL, HAND] { if is_active(b, id) { return id } }
+    for id in [10u64, FRAME, LASER_TOOL, HAND] { if is_active(b, id) { return id } }
     TOOLS
 }
 
 /// The style of what is picked, or the one the next shape will get.
 priv fn shown_style(b: Board) -> Style {
     if find(b, b.editing) is .Some(i) { return b.shapes[i].style }
-    for i in 0..b.shapes.len() { if b.shapes[i].on { return b.shapes[i].style } }
+    for i in 0..b.shapes.len() { if b.shapes[i].on && b.shapes[i].kind != .Image && b.shapes[i].kind != .Frame { return b.shapes[i].style } }
     if noted(b) { return Style { color: b.note_color, ..b.style } }
     b.style
 }
@@ -926,6 +941,16 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
             icon(o, k, [3.8, 16.2, 9.6, 10.4], 1.7, c, mut scene)
             icon(o, k, [13.6, 6.4, 13.6, 6.4], 1.3, c, mut scene)
             for ray in [[13.6f32, 1.8, 13.6, 3.2], [18.2, 6.4, 16.8, 6.4], [16.9, 3.1, 15.9, 4.1], [10.3, 3.1, 11.3, 4.1], [16.9, 9.7, 15.9, 8.7]] { icon(o, k, ray, 0.7, c, mut scene) }
+        }
+        17 => for line in [[5.5f32, 2.5, 5.5, 17.5], [14.5, 2.5, 14.5, 17.5], [2.5, 5.5, 17.5, 5.5], [2.5, 14.5, 17.5, 14.5]] { icon(o, k, line, 0.8, c, mut scene) }
+        18 => {
+            icon(o, k, [3.2, 3.6, 7.0, 3.6, 7.0, 16.4, 3.2, 16.4, 3.2, 3.6], 0.8, c, mut scene)
+            icon(o, k, [7.0, 5.4, 10.6, 5.4, 10.6, 16.4, 7.0, 16.4], 0.8, c, mut scene)
+            icon(o, k, [11.4, 5.0, 14.2, 4.2, 17.2, 15.2, 14.4, 16.0, 11.4, 5.0], 0.8, c, mut scene)
+        }
+        77 => {
+            icon(o, k, [3.0, 13.0, 3.0, 4.0, 13.5, 4.0], 0.8, c, mut scene)
+            icon(o, k, [6.2, 7.0, 17.0, 7.0, 17.0, 16.4, 6.2, 16.4, 6.2, 7.0], 0.8, c, mut scene)
         }
         12 => {
             icon(o, k, [7.6, 16.5, 3.4, 12.3, 3.4, 11.3, 11.2, 3.5, 12.2, 3.5, 16.6, 7.9, 16.6, 8.9, 9.0, 16.5, 7.6, 16.5], 0.8, c, mut scene)
@@ -1196,13 +1221,23 @@ priv fn posed(mut b: Board, zoom: f32) -> Option<Board> {
     let some = picked_count(b) > 0u64
     let all = Area {}
     let kept: Vec<Shape> = []
-    for i in 0..b.shapes.len() {
-        if some && !b.shapes[i].on { continue }
+    let only = framed(b)
+    let frames = picked_frames(b)
+    if only is .Some(f) {
+        // A frame by itself: exactly what can be seen in it, without its edge and name.
+        all = box_of(b.shapes[f])
+        for i in 0..b.shapes.len() {
+            let s = b.shapes[i]
+            if i == f || (s.kind == .Frame && !lies_in(b.shapes[f], s)) { continue }
+            if s.bounds.x1 > all.x0 && s.bounds.x0 < all.x1 && s.bounds.y1 > all.y0 && s.bounds.y0 < all.y1 { kept.push(s.clone()) }
+        }
+    } else { for i in 0..b.shapes.len() {
+        if some && !b.shapes[i].on && !(frames.len() > 0u64 && taken_by(b, frames, i).is_some()) { continue }
         kept.push(b.shapes[i].clone())
         all = joined(all, b.shapes[i].bounds)
-    }
-    if kept.len() == 0u64 || all.x1 <= all.x0 || all.y1 <= all.y0 { return .None }
-    let c = grown(all, 24.0)
+    } }
+    if (kept.len() == 0u64 && only.is_none()) || all.x1 <= all.x0 || all.y1 <= all.y0 { return .None }
+    let c = if only.is_some() { all } else { grown(all, 24.0) }
     let w = c.x1 - c.x0
     let h = c.y1 - c.y0
     // Unless that would be enormous.

@@ -6,7 +6,7 @@ priv const MOST_BYTES: u64 = 40000000
 
 priv fn has_ending(path: str, ending: str) -> bool { path.len() > ending.len() && has(path, path.len() - ending.len(), ending) }
 
-priv fn is_board(path: str) -> bool { has_ending(path, ".lyne") || has_ending(path, ".excalidraw") }
+priv fn is_board(path: str) -> bool { has_ending(path, ".lyne") || has_ending(path, ".excalidraw") || has_ending(path, ".excalidrawlib") }
 
 /// Reads the pixels of photos that came with a board. This happens once the window is up, as it
 /// can take a moment.

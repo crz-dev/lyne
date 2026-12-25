@@ -1,0 +1,138 @@
+/// The library: shapes kept for use on any board. Each is a small board in a file of its own, so
+/// it brings its letters and photos along. It is shown the way all boards are, as cards.
+namespace board
+
+/// Shows the shapes in the library. When one has just been added it comes first, and can be named
+/// right away.
+pub fn Board.show_shelf(mut b: Board, move cards: Vec<Card>, added: bool) {
+    b.show_finder(move cards)
+    b.finder.shelf = true
+    if added && b.finder.cards.len() > 0u64 {
+        start_naming(mut b)
+        b.finder.adding = true
+    }
+}
+
+/// Whether the cards on screen are those of the library.
+pub fn Board.on_shelf(b: Board) -> bool { b.finder.open && b.finder.shelf }
+
+/// The shape just added has its name, so the board can come back.
+pub fn Board.named_shape(mut b: Board) { if b.finder.adding { close_finder(mut b) } }
+
+/// A shape for the library: a name to start with, and its file.
+pub struct Item { name: str, bytes: std.bytes.Bytes }
+
+/// What is picked, as a board of its own. `.None` when nothing is.
+pub fn Board.kept(mut b: Board) -> Option<Item> {
+    if picked_count(b) == 0u64 { return .None }
+    let frames = picked_frames(b)
+    let c = Board { light: b.light }
+    let ids = Set.new<u32>()
+    for i in 0..b.shapes.len() {
+        if !b.shapes[i].on && !(frames.len() > 0u64 && taken_by(b, frames, i).is_some()) { continue }
+        c.shapes.push(b.shapes[i].clone())
+        let _ = ids.insert(b.shapes[i].id)
+    }
+    for i in 0..c.shapes.len() {
+        c.shapes[i].locked = false
+        if !ids.contains(c.shapes[i].from.id) { c.shapes[i].from = Bind {} }
+        if !ids.contains(c.shapes[i].to.id) { c.shapes[i].to = Bind {} }
+    }
+    c.glyphs = std.mem.replace(mut b.glyphs, Map.new<u32, Glyph>())
+    c.photos = std.mem.replace(mut b.photos, [])
+    c.images = std.mem.replace(mut b.images, [])
+    let item = item_of(mut c)
+    unposed(mut b, move c)
+    .Some(item)
+}
+
+/// `c` as a file that shows all of it when it is opened as a board, named after its first words.
+priv fn item_of(mut c: Board) -> Item {
+    let all = Area {}
+    for i in 0..c.shapes.len() { all = joined(all, c.shapes[i].bounds) }
+    c.cam = Pt { x: all.x0 - 60.0, y: all.y0 - 100.0 }
+    c.tool = .Select
+    let lines = lines_of(c)
+    let name = ""
+    if lines.len() > 0u64 { for i in 0..std.num.min(lines[0].len(), 40u64) { name = "${name}${char_of(lines[0][i])}" } }
+    Item { name, bytes: encode(c, Place {}) }
+}
+
+/// One character as text; a space for what no file name can hold.
+priv fn char_of(c: u32) -> str {
+    if c < 32u32 || c == 127u32 { return " " }
+    let out: Vec<u8> = []
+    if c < 0x80u32 { out.push(c.to_u8()) } else if c < 0x800u32 {
+        out.push((0xC0u32 | (c >> 6u32)).to_u8())
+        out.push((0x80u32 | (c & 0x3Fu32)).to_u8())
+    } else if c < 0x10000u32 {
+        out.push((0xE0u32 | (c >> 12u32)).to_u8())
+        out.push((0x80u32 | ((c >> 6u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (c & 0x3Fu32)).to_u8())
+    } else {
+        out.push((0xF0u32 | (c >> 18u32)).to_u8())
+        out.push((0x80u32 | ((c >> 12u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | ((c >> 6u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (c & 0x3Fu32)).to_u8())
+    }
+    (try std.text.from_utf8(out)).ok() ?? " "
+}
+
+/// Puts everything on the board `from` in the middle of the view, picked.
+pub fn Board.add_board(mut b: Board, move from: Board) {
+    if from.shapes.len() == 0u64 || b.drag != .None { return }
+    let from = move from
+    close_finder(mut b)
+    choose(mut b, .Select)
+    if b.shapes.len() == 0u64 { b.touch_all() }
+    let all = Area {}
+    for i in 0..from.shapes.len() {
+        all = joined(all, from.shapes[i].bounds)
+        for j in 0..from.shapes[i].text.len() {
+            let c = from.shapes[i].text[j]
+            if b.glyphs.contains(c) { continue }
+            if from.glyphs.get_view(c) is .Some(g) { b.glyphs.insert(c, g.to_owned()) }
+        }
+    }
+    from.copied = std.mem.replace(mut from.shapes, [])
+    bring_photos(mut from, mut b)
+    let kept = std.mem.replace(mut b.copied, std.mem.replace(mut from.copied, []))
+    let to = b.to_board(Pt { x: (b.w * 0.5).floor(), y: (b.h * 0.5).floor() })
+    place_copies(mut b, to.x - middle(all).x, to.y - middle(all).y)
+    b.copied = kept
+}
+
+/// Whether `bytes` is a library from Excalidraw.
+pub fn is_excalidraw_library(bytes: [u8]) -> bool { string(std.json.Cursor.new(bytes), "type").starts_with("excalidrawlib") }
+
+/// The most shapes taken from one library.
+priv const MOST_ITEMS: u64 = 500
+
+/// The shapes in an Excalidraw library. `b` lends its letters, which should be known by now.
+pub fn Board.library_items(mut b: Board, bytes: [u8]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let root = std.json.Cursor.new(bytes)
+    // Older ones are plain lists of lists.
+    let old = root.get_field("library") ?? .None
+    let .Some(items) = (if old.is_some() { old } else { root.get_field("libraryItems") ?? .None }) else { return out }
+    let named = old.is_none()
+    loop {
+        let .Some(item) = items.next_elem() ?? .None else { break }
+        if out.len() >= MOST_ITEMS { break }
+        let all = item
+        if named {
+            let .Some(list) = item.get_field("elements") ?? .None else { continue }
+            all = list
+        }
+        let c = Board { light: b.light }
+        c.glyphs = std.mem.replace(mut b.glyphs, Map.new<u32, Glyph>())
+        let fine = add_elements(mut c, root, all)
+        if fine && c.shapes.len() > 0u64 {
+            let one = item_of(mut c)
+            let name = if named { string(item, "name") } else { "" }
+            out.push(Item { name: if name.is_empty() { one.name } else { name }, bytes: one.bytes })
+        }
+        b.glyphs = std.mem.replace(mut c.glyphs, Map.new<u32, Glyph>())
+    }
+    out
+}

@@ -12,6 +12,10 @@ priv struct Contents { read: bool = false, title: Vec<u32> = [], lines: Vec<Vec<
 
 priv struct Finder {
     open: bool = false
+    /// Whether these are the shapes in the library instead of boards.
+    shelf: bool = false
+    /// One of them has just been added, and only needs its name.
+    adding: bool = false
     cards: Vec<Card> = []
     /// At the same places as `cards`.
     contents: Vec<Contents> = []
@@ -94,20 +98,21 @@ pub fn Board.fill_card(mut b: Board, i: u64, move from: Option<Board>) needs { s
         h = (h.to_f32() * b.k).to_u64()
     }
     c.light = b.light
-    let px = small_picture(mut c, w, h)
+    // Single shapes may be shown larger than a whole board would be.
+    let px = small_picture(mut c, w, h, w.to_f32() / (if b.finder.shelf { 240.0 } else { 500.0 }))
     b.finder.thumbs[i] = ink.image_of(move px, w, h)
     sift(mut b)
 }
 
-/// All of a board on `w` by `h` pixels.
-priv fn small_picture(mut c: Board, w: u64, h: u64) -> Vec<u32> needs { std.tasks.Tasks } {
+/// All of a board on `w` by `h` pixels, with no more than `most` of them to the unit.
+priv fn small_picture(mut c: Board, w: u64, h: u64, most: f32) -> Vec<u32> needs { std.tasks.Tasks } {
     let all = Area {}
     for i in 0..c.shapes.len() { all = joined(all, c.shapes[i].bounds) }
     c.w = w.to_f32()
     c.h = h.to_f32()
     c.k = 1.0
     if all.x1 > all.x0 && all.y1 > all.y0 {
-        c.zoom = low(low(c.w * 0.9 / (all.x1 - all.x0), c.h * 0.88 / (all.y1 - all.y0)), w.to_f32() / 500.0)
+        c.zoom = low(low(c.w * 0.9 / (all.x1 - all.x0), c.h * 0.88 / (all.y1 - all.y0)), most)
         c.cam = Pt { x: middle(all).x - c.w * 0.5 / c.zoom, y: middle(all).y - c.h * 0.5 / c.zoom }
     }
     let px = Vec.filled<u32>(w * h, 0u32)
@@ -129,7 +134,8 @@ priv fn codes_of(s: str) -> Vec<u32> {
 priv fn lines_of(b: Board) -> Vec<Vec<u32>> {
     let order: Vec<u64> = []
     for i in 0..b.shapes.len() {
-        if b.shapes[i].text.len() == 0u64 { continue }
+        // Nobody looks for the names lyne came up with.
+        if b.shapes[i].text.len() == 0u64 || (b.shapes[i].kind == .Frame && frame_number(b.shapes[i].text) != 0u32) { continue }
         let j = order.len()
         order.push(i)
         while j > 0u64 && b.shapes[order[j - 1u64]].bounds.y0 > b.shapes[i].bounds.y0 {
@@ -307,7 +313,7 @@ priv fn keep_name(mut b: Board) {
     while from < to && b.finder.name[from] <= 32u32 { from += 1u64 }
     while to > from && b.finder.name[to - 1u64] <= 32u32 { to -= 1u64 }
     let name = b.finder.name[from..to].to_vec()
-    if name.len() == 0u64 || name == codes_of(b.finder.cards[i].name) { return }
+    if name.len() == 0u64 || name == codes_of(b.finder.cards[i].name) { b.named_shape(); return }
     b.picked_card = i
     b.new_name = name
     b.wanted = .Rename
@@ -378,6 +384,11 @@ priv fn open_card(mut b: Board) {
     if b.finder.chosen >= b.finder.hits.len() { return }
     let i = b.finder.hits[b.finder.chosen]
     let path = b.finder.cards[i].path.clone()
+    if b.finder.shelf {
+        b.picked_file = path
+        b.wanted = .Insert
+        return
+    }
     close_finder(mut b)
     // The first card is the board on screen already.
     if i == 0u64 { return }
@@ -427,7 +438,7 @@ priv fn finder_key(mut b: Board, code: u64, ctrl: bool) {
     if b.finder.naming != 0u64 {
         match code {
             0x0D => keep_name(mut b)
-            0x1B => b.finder.naming = 0u64
+            0x1B => { b.finder.naming = 0u64; if b.finder.adding { close_finder(mut b); return } }
             0x08 => if ctrl || b.finder.whole { b.finder.name.clear() } else { b.finder.name.truncate(step_over(b.finder.name, b.finder.name.len(), false)) }
             0x2E => if b.finder.whole { b.finder.name.clear() }
             // Going to either end only takes the selection away.
@@ -536,7 +547,7 @@ priv fn underline(b: Board, i: u64, words: Vec<Vec<u32>>) -> Vec<u32> {
             }
         }
     }
-    codes_of(if i == 0u64 { "Open now" } else { b.finder.cards[i].when })
+    codes_of(if i == 0u64 && !b.finder.shelf { "Open now" } else { b.finder.cards[i].when })
 }
 
 /// The field for a card's new name, in place of the old one.
@@ -598,8 +609,11 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
         let _ = say_all(b, trimmed(b, underline(b, i, words), 12.0, room), Pt { x: c.x0 + 14.0 * k, y: p.y1 + 43.0 * k }, 12.0, t.dim, a, false, mut scene)
     }
     if b.finder.hits.len() == 0u64 {
-        let none = "No board has that on it."
-        say(b, none, Pt { x: ((b.w - said(b, none, 15.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() }, 15.0, t.dim, a, false, mut scene)
+        let empty = b.finder.shelf && b.finder.cards.len() == 0u64
+        let none = if empty { "Your library is empty" } else if b.finder.shelf { "Nothing in your library has that name." } else { "No board has that on it." }
+        say(b, none, Pt { x: ((b.w - said(b, none, 15.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() }, 15.0, if empty { t.plain } else { t.dim }, a, false, mut scene)
+        let how = "Click something on a board with the right button and choose Add to library."
+        if empty { say(b, how, Pt { x: ((b.w - said(b, how, 13.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() + 26.0 * k }, 13.0, t.dim, a, false, mut scene) }
     }
     // Cards scroll away behind the search field.
     slab(Area { x0: -30.0, y0: -30.0, x1: b.w + 30.0, y1: 80.0 * k }, 0.0, t.paper, mut scene)
@@ -620,7 +634,7 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
     let end = base.x
     if b.finder.query.len() == 0u64 {
         let n = b.finder.cards.len()
-        say(b, if n == 1u64 { "Search your board" } else { "Search ${n} boards" }, Pt { x: base.x + 6.0 * k, y: base.y }, 15.0, t.dim, a, false, mut scene)
+        say(b, if b.finder.adding { "Added to your library. Give it a name, or just press Enter." } else if b.finder.shelf { "Search your library" } else if n == 1u64 { "Search your board" } else { "Search ${n} boards" }, Pt { x: base.x + 6.0 * k, y: base.y }, 15.0, t.dim, a, false, mut scene)
     } else {
         // The end of a long search is what is being typed.
         let from = 0u64
@@ -632,7 +646,8 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
         }
         end = say_all(b, b.finder.query[from..b.finder.query.len()].to_vec(), base, 15.0, t.plain, a, false, mut scene)
     }
-    add_line([end + 1.5 * k, s.y0 + 13.0 * k, end + 1.5 * k, s.y1 - 13.0 * k], 0.7 * k, t.accent, 1.0, false, mut scene)
+    // While a name is being typed, that is where the caret is.
+    if b.finder.naming == 0u64 { add_line([end + 1.5 * k, s.y0 + 13.0 * k, end + 1.5 * k, s.y1 - 13.0 * k], 0.7 * k, t.accent, 1.0, false, mut scene) }
     let x = close_area(b)
     if inside(x, b.mouse) { slab(x, 9.0 * k, t.hover, mut scene) }
     let m = middle(x)

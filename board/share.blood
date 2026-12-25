@@ -1,0 +1,317 @@
+/// Writes a board as an Excalidraw file. Shapes, words, arrows with what they stick to, pictures,
+/// groups and frames all stay what they are. The shapes Excalidraw doesn't have become closed lines
+/// that look the same, in a group with their words.
+namespace board
+
+/// How an element looks, in Excalidraw's terms.
+@derive(Copy)
+priv struct Look { stroke: u32 = 0, unseen: bool = false, back: u32 = 0, filled: bool = false, solid: bool = false, width: f32 = 2.0, dashed: bool = false, rough: bool = true, alpha: u64 = 100 }
+
+/// What every element has. `id` is one letter and the number of the shape it is for.
+priv struct Element { kind: str, id: str, at: Area = Area {}, turn: f32 = 0.0, look: Look = Look {}, groups: Vec<str> = [], frame: u32 = 0, locked: bool = false, seed: u32 = 1, bound: Vec<(str, str)> = [] }
+
+priv fn put_words(mut out: Vec<u8>, text: Vec<u32>) {
+    out.push(0x22u8)
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == 10u32 { put(mut out, "\\n"); continue }
+        if c == 0x22u32 || c == 0x5Cu32 { out.push(0x5Cu8) }
+        if c >= 32u32 { put(mut out, char_of(c)) }
+    }
+    out.push(0x22u8)
+}
+
+/// Adds `,"name":` and a number.
+priv fn put_field(mut out: Vec<u8>, name: str, v: f32) {
+    put(mut out, ",\"${name}\":")
+    put_hundredths(mut out, hundredths(v))
+}
+
+/// Starts an element. What only its kind has follows, and then a closing brace.
+priv fn put_element(mut out: Vec<u8>, e: Element) {
+    if out[out.len() - 1u64] != 0x5Bu8 { put(mut out, ",\n") }
+    put(mut out, "{\"id\":\"${e.id}\",\"type\":\"${e.kind}\"")
+    put_field(mut out, "x", e.at.x0)
+    put_field(mut out, "y", e.at.y0)
+    put_field(mut out, "width", e.at.x1 - e.at.x0)
+    put_field(mut out, "height", e.at.y1 - e.at.y0)
+    put(mut out, ",\"angle\":")
+    // Excalidraw counts all the way round.
+    put_fine(mut out, if e.turn < 0.0 { e.turn + 6.2831853 } else { e.turn })
+    put(mut out, ",\"strokeColor\":\"")
+    if e.look.unseen { put(mut out, "transparent") } else { put_hex(mut out, e.look.stroke) }
+    put(mut out, "\",\"backgroundColor\":\"")
+    if e.look.filled { put_hex(mut out, e.look.back) } else { put(mut out, "transparent") }
+    put(mut out, "\",\"fillStyle\":\"${if e.look.solid { "solid" } else { "hachure" }}\"")
+    put_field(mut out, "strokeWidth", e.look.width)
+    put(mut out, ",\"strokeStyle\":\"${if e.look.dashed { "dashed" } else { "solid" }}\",\"roughness\":${if e.look.rough { "1" } else { "0" }},\"opacity\":${e.look.alpha},\"groupIds\":[")
+    for i in 0..e.groups.len() { put(mut out, "${if i > 0u64 { "," } else { "" }}\"${e.groups[i]}\"") }
+    put(mut out, "],\"frameId\":${if e.frame != 0u32 { "\"s${e.frame}\"" } else { "null" }},\"boundElements\":[")
+    for i in 0..e.bound.len() { put(mut out, "${if i > 0u64 { "," } else { "" }}{\"id\":\"${e.bound[i].0}\",\"type\":\"${e.bound[i].1}\"}") }
+    put(mut out, "],\"seed\":${(e.seed & 0x7FFFFFFFu32) | 1u32},\"version\":1,\"versionNonce\":${(e.seed & 0x7FFFFFFFu32) | 1u32},\"updated\":1,\"isDeleted\":false,\"link\":null,\"locked\":${if e.locked { "true" } else { "false" }}")
+}
+
+/// Adds the corners of a line, counted from the first of them.
+priv fn put_points(mut out: Vec<u8>, pts: Vec<Pt>) {
+    put(mut out, ",\"points\":[")
+    for i in 0..pts.len() {
+        put(mut out, if i > 0u64 { ",[" } else { "[" })
+        put_hundredths(mut out, hundredths(pts[i].x) - hundredths(pts[0].x))
+        out.push(0x2Cu8)
+        put_hundredths(mut out, hundredths(pts[i].y) - hundredths(pts[0].y))
+        out.push(0x5Du8)
+    }
+    out.push(0x5Du8)
+}
+
+/// Where a line starts, and how far it reaches from side to side.
+priv fn line_reach(pts: Vec<Pt>) -> Area {
+    let b = bounds_of(pts)
+    Area { x0: pts[0].x, y0: pts[0].y, x1: pts[0].x + b.x1 - b.x0, y1: pts[0].y + b.y1 - b.y0 }
+}
+
+/// Excalidraw has these too, and lets arrows stick to them and words go on them.
+priv fn is_known(kind: Kind) -> bool { kind == .Rect || kind == .Ellipse || kind == .Diamond || kind == .Note }
+
+/// Its files are for light paper; dark paper turns the colours round when it shows them.
+priv fn light_ink(color: u32) -> u32 { if is_custom(color) { color - CUSTOM } else { LIGHT_INKS[std.num.min(color.to_u64(), COLORS - 1u64)] } }
+
+priv fn look_of(s: Shape) -> Look {
+    let dye = light_ink(s.style.color)
+    let width: f32 = match s.style.size { 0 => 1.0, 1 => 2.0, _ => 4.0 }
+    if s.kind == .Note { return Look { unseen: true, back: paper_of(s.style.color), filled: true, solid: true, width: 1.0, rough: false } }
+    let out = Look { stroke: dye, width, dashed: s.style.line == 2u32, rough: s.style.line != 1u32 }
+    if s.kind.closed() && s.style.fill != 0u32 {
+        out.filled = true
+        out.solid = s.style.fill == 2u32
+        out.back = ink.mix(0xFFFFFFFFu32, dye, if out.solid { LIGHT.tint } else { 141u32 })
+    }
+    out
+}
+
+/// The letters lyne writes with are a little narrower than Excalidraw's.
+priv const LETTER_SHARE: f32 = 0.92
+priv const THEIR_LINE: f32 = 1.25
+
+/// The words of `s`, as an element with its middle at `m`. `on` is the element they belong to, or "".
+priv fn put_text(mut out: Vec<u8>, b: Board, s: Shape, id: str, on: str, groups: Vec<str>, frame: u32, ink: u32) {
+    // Broken into lines where lyne breaks them.
+    let lines: Vec<u32> = []
+    let left: f32 = 1.0e9
+    let right: f32 = -1.0e9
+    let widest: f32 = 0.0
+    let rows: f32 = 1.0
+    for i in 0..s.text.len() {
+        let l = s.letters[i]
+        if i > 0u64 && l.y > s.letters[i - 1u64].y + 0.01 {
+            rows += 1.0
+            left = 1.0e9
+            right = -1.0e9
+            if s.text[i - 1u64] != 10u32 { lines.push(10u32) }
+        }
+        lines.push(s.text[i])
+        left = low(left, l.x)
+        if s.text[i] > 32u32 { right = high(right, l.x + wide(b.glyphs, s.text[i]) * s.fit) }
+        widest = high(widest, right - left)
+    }
+    // An empty line at the end has no letter to show for it.
+    if s.text[s.text.len() - 1u64] == 10u32 { rows += 1.0 }
+    let size = s.fit / LETTER_SHARE
+    let tall = rows * size * THEIR_LINE
+    let box = box_of(s)
+    let loose = s.kind == .Text
+    let m = if loose { middle(box) } else if s.kind.straight() { halfway_of(s) } else { turned(middle(page(s.kind, s.a, s.z)), middle(box), s.turn) }
+    if loose { widest = high(widest, box.x1 - box.x0) }
+    let at = Area { x0: m.x - widest * 0.5, y0: m.y - tall * 0.5, x1: m.x + widest * 0.5, y1: m.y + tall * 0.5 }
+    put_element(mut out, Element { kind: "text", id: id.clone(), at, turn: if s.kind.straight() { 0.0 } else { s.turn }, look: Look { stroke: ink }, groups: groups.clone(), frame, locked: s.locked, seed: s.seed })
+    put(mut out, ",\"roundness\":null,\"text\":")
+    put_words(mut out, lines)
+    put(mut out, ",\"originalText\":")
+    put_words(mut out, s.text)
+    put_field(mut out, "fontSize", size)
+    put(mut out, ",\"fontFamily\":5,\"lineHeight\":1.25,\"autoResize\":true,\"textAlign\":\"${if loose { "left" } else { "center" }}\",\"verticalAlign\":\"${if loose { "top" } else { "middle" }}\",\"containerId\":${if on.is_empty() { "null" } else { "\"${on}\"" }}}")
+}
+
+/// The end of an arrow at `p` that sticks to `bind`, if that is something Excalidraw's can stick to.
+priv fn put_binding(mut out: Vec<u8>, b: Board, chosen: Set<u32>, name: str, bind: Bind, p: Pt, square: bool) {
+    put(mut out, ",\"${name}\":")
+    let there = chosen.contains(bind.id)
+    let .Some(i) = find(b, bind.id) else { put(mut out, "null"); return }
+    let s = b.shapes[i]
+    if !there || !(is_known(s.kind) || s.kind.rigid()) { put(mut out, "null"); return }
+    put(mut out, "{\"elementId\":\"s${bind.id}\",\"focus\":0,\"gap\":5")
+    if square {
+        // Which spot of the box it is at, from 0 to 1 each way.
+        let q = turned(p, middle(box_of(s)), -s.turn)
+        put(mut out, ",\"fixedPoint\":[")
+        put_fine(mut out, (q.x - s.a.x) / high(s.z.x - s.a.x, 0.01))
+        out.push(0x2Cu8)
+        put_fine(mut out, (q.y - s.a.y) / high(s.z.y - s.a.y, 0.01))
+        out.push(0x5Du8)
+    }
+    out.push(0x7Du8)
+}
+
+/// What browsers call the kind of picture in `bytes`, "" for one they can't show.
+priv fn mime_of(v: Vec<u8>) -> str {
+    if v.len() < 12u64 { return "" }
+    if v[0] == 0xFFu8 && v[1] == 0xD8u8 { return "image/jpeg" }
+    if v[0] == 0x89u8 && v[1] == 0x50u8 && v[2] == 0x4Eu8 && v[3] == 0x47u8 { return "image/png" }
+    if v[0] == 0x47u8 && v[1] == 0x49u8 && v[2] == 0x46u8 { return "image/gif" }
+    if v[0] == 0x52u8 && v[1] == 0x49u8 && v[8] == 0x57u8 && v[9] == 0x45u8 { return "image/webp" }
+    ""
+}
+
+/// What is picked, or the whole board when nothing is, as an Excalidraw file. `.None` for an empty
+/// board. A picked frame comes with everything in it.
+pub fn Board.excalidraw(b: Board) -> Option<Vec<u8>> {
+    let frames = picked_frames(b)
+    let some = picked_count(b) > 0u64
+    let chosen = Set.new<u32>()
+    let list: Vec<u64> = []
+    for i in 0..b.shapes.len() {
+        if some && !b.shapes[i].on && !(frames.len() > 0u64 && taken_by(b, frames, i).is_some()) { continue }
+        list.push(i)
+        let _ = chosen.insert(b.shapes[i].id)
+    }
+    if list.len() == 0u64 { return .None }
+    // The arrows that stick to each shape.
+    let stuck = Map.new<u32, Vec<u32>>()
+    let edges: Vec<u64> = []
+    for n in 0..list.len() {
+        let s = b.shapes[list[n]]
+        if s.kind == .Frame { edges.push(list[n]) }
+        if s.kind != .Arrow { continue }
+        for id in [s.from.id, s.to.id] {
+            if id == 0u32 { continue }
+            let known: Vec<u32> = if stuck.get_view(id) is .Some(v) { v.to_owned() } else { [] }
+            if !known.contains(s.id) { known.push(s.id) }
+            stuck.insert(id, known)
+        }
+    }
+    let out: Vec<u8> = []
+    put(mut out, "{\"type\":\"excalidraw\",\"version\":2,\"source\":\"lyne\",\"elements\":[")
+    let photos: Vec<u64> = []
+    for n in 0..list.len() {
+        let s = b.shapes[list[n]]
+        let id = "s${s.id}"
+        let groups: Vec<str> = []
+        let worded = s.text.len() > 0u64
+        // More than one element for a shape: they stay together.
+        if s.kind.closed() && !is_known(s.kind) && (worded || s.kind == .Cylinder) { groups.push("p${s.id}") }
+        if s.group != 0u32 { groups.push("g${s.group}") }
+        let frame = 0u32
+        if s.kind != .Frame { for e in 0..edges.len() { if lies_in(b.shapes[edges[e]], s) { frame = b.shapes[edges[e]].id } } }
+        let e = Element { kind: "", id: id.clone(), at: box_of(s), turn: s.turn, look: look_of(s), groups, frame, locked: s.locked, seed: s.seed }
+        if stuck.get_view(s.id) is .Some(v) { for a in 0..v.len() { e.bound.push(("s${v[a]}", "arrow")) } }
+        if worded && (is_known(s.kind) || s.kind.straight()) { e.bound.push(("t${s.id}", "text")) }
+        match s.kind {
+            .Pen | .Marker => {
+                let marker = s.kind == .Marker
+                e.kind = "freedraw"
+                e.at = line_reach(s.pts)
+                e.turn = 0.0
+                e.look = Look { stroke: light_ink(s.style.color), width: thickness(s.kind, s.style.size) * PEN_SHARE, alpha: if marker { 36u64 } else { 100u64 } }
+                put_element(mut out, e)
+                let pts = s.pts.clone()
+                // A dot needs somewhere to go.
+                if pts.len() == 1u64 { pts.push(Pt { x: pts[0].x + 0.01, y: pts[0].y }) }
+                put_points(mut out, pts)
+                put(mut out, ",\"pressures\":[")
+                for i in 0..pts.len() {
+                    if i > 0u64 { out.push(0x2Cu8) }
+                    put_hundredths(mut out, hundredths(if marker { 0.5 } else { s.press[std.num.min(i, s.press.len() - 1u64)] }))
+                }
+                // What Excalidraw keeps but doesn't look at, for when the drawing comes back.
+                put(mut out, "],\"simulatePressure\":false,\"roundness\":null,\"customData\":{\"lyneSize\":${s.style.size},\"lyneMarker\":${if marker { "true" } else { "false" }}}}")
+            }
+            .Line | .Arrow => {
+                let square = is_square(s) && s.pts.len() > 1u64
+                let pts: Vec<Pt> = if square { s.pts.clone() } else if s.bow != 0.0 { [s.a, halfway_of(s), s.z].to_vec() } else { [s.a, s.z].to_vec() }
+                e.kind = if s.kind == .Arrow { "arrow" } else { "line" }
+                e.at = line_reach(pts)
+                put_element(mut out, e)
+                put_points(mut out, pts)
+                put(mut out, ",\"lastCommittedPoint\":null,\"roundness\":${if s.bow != 0.0 && !square { "{\"type\":2}" } else { "null" }},\"startArrowhead\":null,\"endArrowhead\":${if s.kind == .Arrow { "\"arrow\"" } else { "null" }}")
+                put_binding(mut out, b, chosen, "startBinding", s.from, s.a, square)
+                put_binding(mut out, b, chosen, "endBinding", s.to, s.z, square)
+                if s.kind == .Arrow { put(mut out, ",\"elbowed\":${if square { "true,\"fixedSegments\":null,\"startIsSpecial\":null,\"endIsSpecial\":null" } else { "false" }}") }
+                out.push(0x7Du8)
+            }
+            .Text => { if worded { put_text(mut out, b, s, id, "", e.groups, frame, light_ink(s.style.color)) } }
+            .Image => {
+                let .Some(p) = photo_at(b, s.photo) else { continue }
+                if mime_of(b.photos[p].bytes).is_empty() && b.images[p].levels.len() == 0u64 { continue }
+                if !photos.contains(p) { photos.push(p) }
+                e.kind = "image"
+                e.look = Look { unseen: true }
+                put_element(mut out, e)
+                put(mut out, ",\"roundness\":null,\"status\":\"saved\",\"scale\":[1,1],\"fileId\":\"p${s.photo}\",\"crop\":")
+                if b.images[p].levels.len() > 0u64 && (s.crop.x0 > 0.0 || s.crop.y0 > 0.0 || s.crop.x1 < 1.0 || s.crop.y1 < 1.0) {
+                    let w = b.images[p].levels[0].w.to_f32()
+                    let h = b.images[p].levels[0].h.to_f32()
+                    put(mut out, "{\"naturalWidth\":${b.images[p].levels[0].w},\"naturalHeight\":${b.images[p].levels[0].h}")
+                    put_field(mut out, "x", s.crop.x0 * w)
+                    put_field(mut out, "y", s.crop.y0 * h)
+                    put_field(mut out, "width", (s.crop.x1 - s.crop.x0) * w)
+                    put_field(mut out, "height", (s.crop.y1 - s.crop.y0) * h)
+                    put(mut out, "}}")
+                } else { put(mut out, "null}") }
+            }
+            .Frame => {
+                e.kind = "frame"
+                e.look = Look { stroke: 0xBBBBBBu32, rough: false }
+                put_element(mut out, e)
+                put(mut out, ",\"roundness\":null,\"name\":")
+                put_words(mut out, s.text)
+                out.push(0x7Du8)
+            }
+            _ => {
+                let ink = if s.kind == .Note { note_ink(s.style.color) } else { light_ink(s.style.color) }
+                if is_known(s.kind) {
+                    e.kind = match s.kind { .Ellipse => "ellipse", .Diamond => "diamond", _ => "rectangle" }
+                    put_element(mut out, e)
+                    put(mut out, ",\"roundness\":${match s.kind { .Rect => "{\"type\":3}", .Diamond => "{\"type\":2}", _ => "null" }}}")
+                    if worded { put_text(mut out, b, s, "t${s.id}", id, e.groups, frame, ink) }
+                    continue
+                }
+                let line = outline(s.kind, s.a, s.z)
+                if apart(line[0], line[line.len() - 1u64]) > 0.001 { line.push(line[0]) } else { line[line.len() - 1u64] = line[0] }
+                e.kind = "line"
+                e.at = line_reach(line)
+                put_element(mut out, e)
+                put_points(mut out, line)
+                put(mut out, ",\"lastCommittedPoint\":null,\"roundness\":null,\"startBinding\":null,\"endBinding\":null,\"startArrowhead\":null,\"endArrowhead\":null,\"polygon\":true}")
+                if s.kind == .Cylinder {
+                    // Its lid, already turned: by itself it would turn about another middle.
+                    let d = lid(s.z.x - s.a.x, s.z.y - s.a.y)
+                    let rim: Vec<Pt> = []
+                    arc(mut rim, Pt { x: (s.a.x + s.z.x) * 0.5, y: s.a.y + d }, (s.z.x - s.a.x) * 0.5, d, 0.5, 0.0)
+                    for i in 0..rim.len() { rim[i] = turned(rim[i], middle(box_of(s)), s.turn) }
+                    put_element(mut out, Element { kind: "line", id: "l${s.id}", at: line_reach(rim), look: Look { filled: false, ..e.look }, groups: e.groups.clone(), frame, locked: s.locked, seed: s.seed })
+                    put_points(mut out, rim)
+                    put(mut out, ",\"lastCommittedPoint\":null,\"roundness\":null,\"startBinding\":null,\"endBinding\":null,\"startArrowhead\":null,\"endArrowhead\":null}")
+                }
+                if worded { put_text(mut out, b, s, "t${s.id}", "", e.groups, frame, ink) }
+                continue
+            }
+        }
+        if s.kind.straight() && worded { put_text(mut out, b, s, "t${s.id}", id, e.groups, frame, light_ink(s.style.color)) }
+    }
+    put(mut out, "],\n\"appState\":{\"gridSize\":null,\"viewBackgroundColor\":\"#ffffff\"},\n\"files\":{")
+    for i in 0..photos.len() {
+        let p = b.photos[photos[i]]
+        let kind = mime_of(p.bytes)
+        put(mut out, "${if i > 0u64 { ",\n" } else { "" }}\"p${p.id}\":{\"id\":\"p${p.id}\",\"mimeType\":\"${if kind.is_empty() { "image/png" } else { kind }}\",\"created\":1,\"dataURL\":\"data:${if kind.is_empty() { "image/png" } else { kind }};base64,")
+        if kind.is_empty() {
+            let full = b.images[photos[i]].levels[0]
+            put_base64(mut out, ink.clear_png(full.px, full.w))
+        } else { put_base64(mut out, p.bytes) }
+        put(mut out, "\"}")
+    }
+    put(mut out, "}}\n")
+    .Some(out)
+}
+
+/// Excalidraw's pen makes a line of a given width about this much thicker than lyne's radius for it.
+priv const PEN_SHARE: f32 = 0.34

@@ -32,7 +32,7 @@ priv fn neighbours(b: Board) -> Vec<Area> {
     let q = b.to_board(Pt { x: b.w, y: b.h })
     for i in 0..b.shapes.len() {
         let s = b.shapes[i]
-        if s.on || s.kind.straight() { continue }
+        if s.on || s.along || s.kind.straight() { continue }
         let a = upright_box(s)
         if a.x1 > p.x && a.x0 < q.x && a.y1 > p.y && a.y0 < q.y { out.push(a) }
     }

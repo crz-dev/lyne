@@ -42,7 +42,7 @@ pub struct Board {
     ctrl: bool = false
     /// Something only the window can do. It clears this once it has seen to it.
     wanted: Wanted = .Nothing
-    /// With `Wanted.Open`: the file to open, or "" to ask for one.
+    /// With `Wanted.Open` and `Wanted.Insert`: the file to open, or "" to ask for one.
     picked_file: str = ""
     /// With `Wanted.Rename` and `Wanted.Discard`: which card, and what to call it.
     picked_card: u64 = 0
@@ -132,7 +132,7 @@ pub struct Board {
 
 /// What was asked for with a button or key that involves files.
 @derive(Copy, Eq, Show)
-pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture, Snip, Rename, Discard }
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture, Snip, Rename, Discard, Frames, Library, Keep, Insert }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -355,6 +355,7 @@ priv fn begin(mut b: Board, kind: Kind, at: Pt) {
         b.live.style = Style { color: b.note_color, fill: 0, size: b.style.size, line: 0 }
         b.live.font = font_for(b.style.size) * 0.85
     }
+    if kind == .Frame { b.live.style = Style { size: 0, line: 1 } }
     if !kind.closed() { b.live.style.fill = 0u32 }
     if !kind.straight() { b.live.style.square = 0u32 }
     if kind.inked() {
@@ -441,6 +442,7 @@ priv fn finish(mut b: Board) {
         if b.shapes.len() == 0u64 { b.touch_all() }
         return
     }
+    if s.kind == .Frame { s.text = next_frame_name(b) }
     build(mut s, b.glyphs)
     let area = cover(b, s)
     touch(mut b, area)
@@ -456,7 +458,7 @@ priv fn finish(mut b: Board) {
     }
     touch_bars(mut b)
     // Ready for its words.
-    if b.shapes[at].kind == .Note { edit_text(mut b, at) }
+    if b.shapes[at].kind == .Note || b.shapes[at].kind == .Frame { edit_text(mut b, at) }
 }
 
 /// The side of a post-it placed with a click.
@@ -652,7 +654,7 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
     b.strayed = false
     if grab { b.drag = .Pan; return }
     if b.editing != 0u32 {
-        if find(b, b.editing) is .Some(e) && inside(grown(b.shapes[e].bounds, 4.0 / b.zoom), at) {
+        if find(b, b.editing) is .Some(e) && inside(grown(writing_area(b.shapes[e]), 4.0 / b.zoom), at) {
             b.caret = nearest_letter(b, e, at)
             if !b.shift { b.anchor = b.caret }
             b.drag = .Caret
@@ -774,6 +776,8 @@ pub fn Board.up(mut b: Board) {
             b.drag = .None
             clear_guides(mut b)
             settle_changes(mut b)
+            // Nothing moved, but a click still ends it.
+            let_go(mut b)
         }
         .Size { .. } => {
             b.drag = .None
@@ -1021,12 +1025,15 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         0x54 => choose(mut b, Tool.Draw { kind: Kind.Text })
         0x4D => choose(mut b, Tool.Draw { kind: Kind.Marker })
         0x4E => choose(mut b, Tool.Draw { kind: Kind.Note })
+        0x46 => choose(mut b, Tool.Draw { kind: Kind.Frame })
+        0x71 => if only_picked(b) is .Some(i) && b.shapes[i].kind == .Frame { edit_text(mut b, i) }
         0x4B => choose(mut b, .Laser)
         0x43 => press(mut b, CROP)
         0x39 => choose(mut b, Tool.Draw { kind: Kind.Marker })
         0x30 => choose(mut b, .Eraser)
         0x45 => choose(mut b, .Eraser)
         0x49 => ask(mut b, .Photo)
+        0x42 => ask(mut b, .Library)
         0x53 => press(mut b, MORE)
         0x47 => press(mut b, GRID)
         0xBF => if shift { toggle_sheet(mut b, .Keys) }
@@ -1064,7 +1071,7 @@ pub fn Board.pointer(b: Board, space: bool) -> u64 {
     if space && b.editing == 0u32 { return 2u64 }
     let at = b.to_board(b.mouse)
     if b.editing != 0u32 {
-        if find(b, b.editing) is .Some(e) && inside(b.shapes[e].bounds, at) { return 8u64 }
+        if find(b, b.editing) is .Some(e) && inside(writing_area(b.shapes[e]), at) { return 8u64 }
     }
     match b.tool {
         .Hand => 2u64

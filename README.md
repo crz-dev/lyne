@@ -22,20 +22,26 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 - **Post-its.** Press `N`, click and type. The words get smaller to fit the note, and arrows stick to it.
 - **Pictures.** Paste a screenshot, drop files on the window or press `I`. Pictures can be sized, cropped, turned and drawn on, and are kept inside the board.
 - **Falls into line.** What you move or resize catches on the edges and middles of what is around it, and on equal distances. Hold `Ctrl` to place it freely.
-- **Opens Excalidraw files.** Open or drop an `.excalidraw` file and it becomes a new board. The file itself is left as it was.
+- **Frames.** Press `F` and drag around a part of the board, then type its name. What is inside moves along, and each frame can be saved or copied as a picture by itself. "Save every frame" writes them all: one picture each, or one PDF with a page for each.
+- **A library of your own shapes.** Right-click anything and choose "Add to library". `B` shows what you kept, on every board: click one to put it down. Excalidraw's `.excalidrawlib` files can be added to it.
+- **Excalidraw, both ways.** Open or drop an `.excalidraw` file and it becomes a new board. The file itself is left as it was. `Ctrl` `E` saves as one too, with arrows still attached and labels, frames and pictures in place.
 - **Handwritten text and labels**, sharp at every zoom, with emoji in colour.
 - **Laser pointer.** Press `K` to point at things with a glowing line that fades away.
 - **Lock** what should stay put with `Ctrl` `L`, and draw over it freely.
-- **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.3 MB that uses about 24 MB of memory and no CPU while idle.
+- **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.5 MB that uses about 24 MB of memory and no CPU while idle.
 - **Saves by itself.** Close it and it reopens where you left off: drawing, view, tool and window.
 - **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Double-click the file to open it again. Copied shapes can be pasted into another board.
 - **Find any board.** `Ctrl` `F` shows them all as small pictures. Type to search their names and the words on them. Right-click one to rename or delete it.
 - **A sketch from anywhere.** `Ctrl` `Alt` `D` opens a blank board, whatever program you are in.
 - **Draw on your screen.** `Ctrl` `Alt` `G` lets you drag over a part of the screen, which lands on a new board with the pen ready.
-- **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as PNG, SVG or PDF. SVG and PDF stay sharp at any size.
+- **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as PNG, SVG, PDF or Excalidraw. SVG and PDF stay sharp at any size.
 - **Light and dark.**
 
 ![A flow chart with square arrows, words on them, and the panel with more colours](docs/diagram.png)
+
+![Two frames with names, and the list for one of them: rename, save or copy as a picture](docs/frames.png)
+
+![The library: six kept shapes with their names, under a search box](docs/library.png)
 
 ![The menu under the board's name, on a light board with a dot grid](docs/menu.png)
 
@@ -72,11 +78,11 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 | Add a picture | `I` | | New board, open a board | `Ctrl` `N`, `Ctrl` `O` |
 | Post-it | `N` | | All boards, search | `Ctrl` `F` |
 | Laser pointer | `K` | | Lock, unlock | `Ctrl` `L` |
-| | | | Rename, delete a board under all boards | `F2`, `Del` |
-| | | | Crop a selected picture | `C`, then `Enter` |
+| Frame | `F` | | Rename, delete a board or a kept shape | `F2`, `Del` |
+| Library | `B` | | Crop a selected picture | `C`, then `Enter` |
 | | | | Line up left, right, top or bottom edges | `Ctrl` `Shift` + arrow key |
 | All shortcuts | `?` or `F1` | | Name and save, save as | `Ctrl` `S`, `Ctrl` `Shift` `S` |
-| | | | Save as PNG, SVG or PDF | `Ctrl` `E` |
+| | | | Save as PNG, SVG, PDF or Excalidraw | `Ctrl` `E` |
 | | | | Turn | Drag the round handle |
 
 While drawing or resizing, `Shift` keeps proportions and snaps lines and turning to steps of 15 degrees. `Alt` draws from the middle, or leaves a copy behind when moving. `Ctrl` while moving or resizing turns off snapping.
@@ -95,9 +101,10 @@ pwsh tools/capture-test.ps1    # picks parts of the screen, and renames boards; 
 pwsh tools/export-test.ps1     # saves pictures through the real Windows dialog, in a temporary folder
 pwsh tools/photos-test.ps1     # adds pictures and opens Excalidraw files in real windows
 pwsh tools/hold-test.ps1       # draws rough shapes and holds still, at the pace of a hand
+pwsh tools/share-test.ps1      # frames, the library and saving for Excalidraw, in real windows
 pwsh tools/paste-test.ps1      # pastes pictures, in a window station with a clipboard of its own
 pwsh tools/imports.ps1   # checks that lyne.exe only needs what comes with Windows
-pwsh tools/release.ps1 0.6.0   # packs lyne.exe and its installer into a zip
+pwsh tools/release.ps1 0.7.0   # packs lyne.exe and its installer into a zip
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
@@ -133,7 +140,7 @@ All of this is for your user only and needs no administrator rights. Run it agai
 
 ## Where boards are saved
 
-A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%\lyne` as `board.lyne`, `board-2.lyne` and so on, which is where `Ctrl` `O` starts from when the current board has no name. Changes are written a moment after you make them. A new save replaces the old one only once it is complete. If an unnamed board is ever damaged, lyne keeps it as `board-unreadable-1.lyne` and starts a new one. If a board's file can't be reached when lyne closes, a copy goes in lyne's folder. Set `LYNE_DATA` to use another folder.
+A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%\lyne` as `board.lyne`, `board-2.lyne` and so on, which is where `Ctrl` `O` starts from when the current board has no name. Changes are written a moment after you make them. A new save replaces the old one only once it is complete. If an unnamed board is ever damaged, lyne keeps it as `board-unreadable-1.lyne` and starts a new one. If a board's file can't be reached when lyne closes, a copy goes in lyne's folder. Kept shapes are small boards in its `library` folder. Set `LYNE_DATA` to use another folder.
 
 ## Known limits
 
@@ -141,7 +148,7 @@ A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%
 - The board finder shows boards in lyne's own folder and named ones that lyne has opened. Deleted boards go to the Recycle Bin.
 - Square arrows go around the two shapes they join, but not around others in between.
 - Colours outside the palette look the same in both themes, so a very dark one is hard to see on a dark board.
-- Boards saved by 0.6 can't be opened by older versions of lyne.
+- Boards saved by 0.7 can't be opened by older versions of lyne.
 - Undo starts afresh when you switch boards.
 - If another program changes a board's file while it is open in lyne, lyne's version replaces it.
 - Full redraws at 3440x1440 take about 3 ms with 1,000 shapes on screen, and about 19 ms with 10,000.
@@ -150,6 +157,8 @@ A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%
 - In SVG and PDF files, letters are outlines, so their text can't be selected or searched.
 - Pictures can be up to 40 MB each, and those above 16 megapixels are shown at half size or less. The formats are the ones Windows can read, which leaves out SVG. In an Excalidraw file, those show as an empty frame.
 - Excalidraw drawings take on lyne's look: its eight colours, three line widths and its own handwriting. Elbow arrows stay arrows and find their own way. Others with several corners become ink that ends in an arrow.
+- Frames can't be turned, and what sticks out of one is cut off only in the saved picture. A shape belongs to a frame when its middle is inside.
+- In a file saved for Excalidraw, shapes it doesn't have, such as stars, clouds and cylinders, become closed lines. They look the same, but come back into lyne as lines.
 - A photo covering a 3440x1440 screen takes about 12 ms to redraw while panning.
 - While a window edge is being dragged, new space stays blank until you let go.
 

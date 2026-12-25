@@ -8,9 +8,10 @@ priv struct Part { box: Area, at: Vec<u64> }
 priv fn parts(b: Board) -> Vec<Part> {
     let out: Vec<Part> = []
     let groups: Vec<u32> = []
+    let frames = picked_frames(b)
     for i in 0..b.shapes.len() {
         let s = b.shapes[i]
-        if !s.on || s.from.id != 0u32 || s.to.id != 0u32 { continue }
+        if !s.on || s.from.id != 0u32 || s.to.id != 0u32 || (frames.len() > 0u64 && taken_by(b, frames, i).is_some()) { continue }
         let a = upright_box(s)
         let known = out.len()
         if s.group != 0u32 { for j in 0..groups.len() { if groups[j] == s.group { known = j } } }
@@ -22,6 +23,12 @@ priv fn parts(b: Board) -> Vec<Part> {
         }
         out.push(Part { box: a, at: [i].to_vec() })
         groups.push(s.group)
+    }
+    // What lies in a frame goes where that goes.
+    if frames.len() == 0u64 { return out }
+    for i in 0..b.shapes.len() {
+        let .Some(f) = taken_by(b, frames, i) else { continue }
+        for j in 0..out.len() { if out[j].at.contains(f) { out[j].at.push(i) } }
     }
     out
 }
@@ -64,6 +71,7 @@ priv fn line_up(mut b: Board, how: u64) {
             by[i] = match how % 3u64 { 0 => whole.x0 - o.x0, 1 => (whole.x0 + whole.x1 - o.x0 - o.x1) * 0.5, _ => whole.x1 - o.x1 }
         }
     }
+    bring_along(mut b)
     hold(mut b)
     touch_picked(mut b)
     for i in 0..all.len() {

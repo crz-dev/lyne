@@ -27,6 +27,7 @@ priv fn swap_in(mut b: Board, at: u64, from: Option<Shape>, to: Option<Shape>) {
     if to is .Some(s) {
         let fresh = s.clone()
         fresh.on = b.tool == .Select
+        fresh.along = false
         if from is .Some(_) { b.shapes[at] = fresh } else { let _ = try b.shapes.insert(at, fresh) }
         touch_at(mut b, at)
     } else {
@@ -75,7 +76,7 @@ priv fn hold(mut b: Board) {
     for i in 0..b.shapes.len() {
         let s = b.shapes[i]
         let stuck = s.kind == .Arrow && (is_picked(b, s.from.id) || is_picked(b, s.to.id))
-        if s.on || stuck { b.before.push(Was { at: i, shape: s.clone() }) }
+        if s.on || s.along || stuck { b.before.push(Was { at: i, shape: s.clone() }) }
     }
 }
 
@@ -90,6 +91,7 @@ priv fn settle_changes(mut b: Board) {
         changes.push(Change { at: w.at, now: .Some(b.shapes[w.at].clone()), was: .Some(w.shape) })
     }
     if changes.len() > 0u64 { record(mut b, changes) }
+    let_go(mut b)
 }
 
 priv fn same(s: Shape, t: Shape) -> bool {
@@ -103,12 +105,14 @@ priv fn same(s: Shape, t: Shape) -> bool {
 priv fn put_back(mut b: Board) {
     let before = std.mem.replace(mut b.before, [])
     for w in move before { b.shapes[w.at] = w.shape }
+    let_go(mut b)
 }
 
 // ---- Picking ----
 
+/// Whether shape `id` is picked, or moves along with a frame that is.
 priv fn is_picked(b: Board, id: u32) -> bool {
-    if find(b, id) is .Some(i) { b.shapes[i].on } else { false }
+    if find(b, id) is .Some(i) { b.shapes[i].on || b.shapes[i].along } else { false }
 }
 
 /// Whether what is picked is locked, so it can't be changed.
@@ -219,13 +223,14 @@ priv fn picked_box(b: Board) -> Area {
 
 /// Whether `p` is within a box around several picked shapes, or within a single picked shape.
 priv fn inside_picked(b: Board, p: Pt) -> bool {
-    if is_held(b) { return false }
+    // There is room in a frame for picking and drawing: it moves by its edge and its name.
+    if is_held(b) || only_frames(b) { return false }
     let box = picked_box(b)
     inside(box, turned(p, middle(box), -picked_turn(b)))
 }
 
 /// The box drawn around the picked shapes, in pixels, before turning.
-priv fn picked_frame(b: Board) -> Area { grown(screen_area(b, picked_box(b)), if b.cropping != 0u32 { 0.0 } else { 6.0 * b.k }) }
+priv fn picked_frame(b: Board) -> Area { grown(screen_area(b, picked_box(b)), if b.cropping != 0u32 || only_frames(b) { 0.0 } else { 6.0 * b.k }) }
 
 /// The handle above the box that turns it, in pixels.
 priv fn turn_handle(b: Board) -> Pt {
@@ -251,7 +256,7 @@ priv fn handle_at(b: Board, p: Pt) -> Drag {
         if bends(b.shapes[i]) && b.shapes[i].text.len() > 0u64 && inside(label_box(b.shapes[i]), b.to_board(p)) { return Drag.End { which: 2 } }
         return .None
     }
-    if b.cropping == 0u32 && apart(turn_handle(b), p) <= near { return .Turn }
+    if b.cropping == 0u32 && !some_frame(b) && apart(turn_handle(b), p) <= near { return .Turn }
     let f = picked_frame(b)
     // Look from the side of the turned box.
     let p = turned(p, middle(f), -picked_turn(b))
@@ -265,7 +270,8 @@ priv fn handle_at(b: Board, p: Pt) -> Drag {
     if !corner {
         let thin = 4.0 * b.k
         let on_side = (p.x - f.x0).abs() <= thin || (p.x - f.x1).abs() <= thin || (p.y - f.y0).abs() <= thin || (p.y - f.y1).abs() <= thin
-        if edges == 0u32 || !on_side { return .None }
+        // A frame moves by its sides.
+        if edges == 0u32 || !on_side || only_frames(b) { return .None }
         if only_picked(b) is .Some(i) && b.shapes[i].kind.rigid() { return .None }
     }
     Drag.Size { edges }
@@ -309,8 +315,11 @@ priv fn pick_down(mut b: Board, p: Pt, at: Pt) {
         return
     }
     // Alt leaves a copy behind.
-    if b.alt { stamp(mut b, 0.0, 0.0) }
+    let copied = b.alt
+    if copied { stamp(mut b, 0.0, 0.0) }
     b.drag = .Move
+    // Copies are all picked already, and still lie on what they were made from.
+    if !copied { bring_along(mut b) }
     hold(mut b)
     b.frame = picked_box(b)
     b.near = neighbours(b)
@@ -335,7 +344,7 @@ priv fn lasso_to(mut b: Board, at: Pt) {
         let s = b.shapes[i]
         if s.locked { continue }
         let within = s.bounds.x0 >= l.x0 && s.bounds.x1 <= l.x1 && s.bounds.y0 >= l.y0 && s.bounds.y1 <= l.y1
-        if !within && !s.kind.closed() && !s.kind.rigid() && s.bounds.x1 > l.x0 && s.bounds.x0 < l.x1 && s.bounds.y1 > l.y0 && s.bounds.y0 < l.y1 {
+        if !within && !s.kind.closed() && !s.kind.rigid() && s.kind != .Frame && s.bounds.x1 > l.x0 && s.bounds.x0 < l.x1 && s.bounds.y1 > l.y0 && s.bounds.y0 < l.y1 {
             for j in 0..s.path.len() {
                 if inside(l, Pt { x: s.path[j].x, y: s.path[j].y }) {
                     within = true
@@ -365,7 +374,7 @@ priv fn move_to(mut b: Board, at: Pt) {
 priv fn shove(mut b: Board, dx: f32, dy: f32) {
     touch_picked(mut b)
     for i in 0..b.shapes.len() {
-        if !b.shapes[i].on { continue }
+        if !b.shapes[i].on && !b.shapes[i].along { continue }
         touch_at(mut b, i)
         slide(mut b.shapes[i], dx, dy)
         touch_at(mut b, i)
@@ -382,6 +391,7 @@ priv fn shove(mut b: Board, dx: f32, dy: f32) {
 priv fn nudge(mut b: Board, dx: f32, dy: f32) {
     if picked_count(b) == 0u64 || is_held(b) { return }
     stop_crop(mut b)
+    bring_along(mut b)
     hold(mut b)
     shove(mut b, dx, dy)
     settle_changes(mut b)
@@ -533,7 +543,7 @@ priv fn end_to(mut b: Board, which: u32, at: Pt) {
 priv fn erase_at(mut b: Board, p: Pt) {
     let slack = 7.0 / b.zoom
     for i in 0..b.shapes.len() {
-        if !b.shapes[i].fading && !b.shapes[i].locked && touches(b.shapes[i], p, slack) == 2u64 {
+        if !b.shapes[i].fading && !b.shapes[i].locked && b.shapes[i].kind != .Frame && touches(b.shapes[i], p, slack) == 2u64 {
             b.shapes[i].fading = true
             touch_at(mut b, i)
         }
@@ -567,11 +577,21 @@ pub fn Board.erase_picked(mut b: Board) {
     erase_marked(mut b)
 }
 
-/// Copies what is picked. Returns whether there was anything to copy.
+/// Removes what is picked, and what lies in picked frames, once it has been copied.
+pub fn Board.cut_picked(mut b: Board) {
+    if is_held(b) { return }
+    bring_along(mut b)
+    for i in 0..b.shapes.len() { if b.shapes[i].along { b.shapes[i].on = true } }
+    let_go(mut b)
+    b.erase_picked()
+}
+
+/// Copies what is picked, and what lies in picked frames. Returns whether there was anything to copy.
 pub fn Board.copy_picked(mut b: Board) -> bool {
     if picked_count(b) == 0u64 { return false }
     b.copied.clear()
-    for i in 0..b.shapes.len() { if b.shapes[i].on { b.copied.push(b.shapes[i].clone()) } }
+    let frames = picked_frames(b)
+    for i in 0..b.shapes.len() { if b.shapes[i].on || (frames.len() > 0u64 && taken_by(b, frames, i).is_some()) { b.copied.push(b.shapes[i].clone()) } }
     b.pastes = 0u32
     true
 }
@@ -582,10 +602,46 @@ pub fn Board.paste(mut b: Board) {
     choose(mut b, .Select)
     b.pastes += 1u32
     let by = 18.0 * b.pastes.to_f32()
-    place_copies(mut b, by, by)
+    let to = clear_of_frames(b, b.copied, Pt { x: by, y: by })
+    place_copies(mut b, to.x, to.y)
+    reveal(mut b)
 }
 
-priv fn duplicate(mut b: Board) { stamp(mut b, 18.0, 18.0) }
+priv fn duplicate(mut b: Board) {
+    let all: Vec<Shape> = []
+    for i in 0..b.shapes.len() { if b.shapes[i].on { all.push(b.shapes[i].clone()) } }
+    let to = clear_of_frames(b, all, Pt { x: 18.0, y: 18.0 })
+    stamp(mut b, to.x, to.y)
+    reveal(mut b)
+}
+
+/// How far to move copies so that no frame among them ends up on something that is there already:
+/// it would take that for its own.
+priv fn clear_of_frames(b: Board, all: Vec<Shape>, by: Pt) -> Pt {
+    let box = Area {}
+    for i in 0..all.len() { if all[i].kind == .Frame { box = joined(box, box_of(all[i])) } }
+    if box.x1 <= box.x0 { return by }
+    let step = box.x1 - box.x0 + 40.0
+    let to = by
+    for n in 1..=200u64 {
+        let free = true
+        for i in 0..b.shapes.len() {
+            let o = b.shapes[i].bounds
+            if o.x1 > box.x0 + to.x && o.x0 < box.x1 + to.x && o.y1 > box.y0 + to.y && o.y0 < box.y1 + to.y { free = false }
+        }
+        if free { break }
+        to = Pt { x: step * n.to_f32(), y: 0.0 }
+    }
+    to
+}
+
+/// Scrolls picked frames into view.
+priv fn reveal(mut b: Board) {
+    if !some_frame(b) { return }
+    let a = grown(screen_area(b, picked_box(b)), 60.0 * b.k)
+    if a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= b.w && a.y1 <= b.h { return }
+    b.glide = Pt { x: b.w * 0.5 - middle(a).x, y: b.h * 0.5 - middle(a).y }
+}
 
 /// Copies what is picked straight onto the board, leaving the clipboard alone.
 priv fn stamp(mut b: Board, dx: f32, dy: f32) {
@@ -692,7 +748,7 @@ priv fn restyle(mut b: Board, what: u64, value: u32) {
         for i in 0..b.shapes.len() {
             if !b.shapes[i].on { continue }
             let kind = b.shapes[i].kind
-            if kind == .Image { continue }
+            if kind == .Image || kind == .Frame { continue }
             if (what == 1u64 && (!kind.closed() || kind == .Note)) || (what == 3u64 && (kind.inked() || kind == .Text || kind == .Note)) || (what == 4u64 && !kind.straight()) { continue }
             let was = b.shapes[i].style.square
             b.shapes[i].style = styled(b.shapes[i].style, what, value)
@@ -783,6 +839,11 @@ priv fn stop_typing(mut b: Board) {
     b.editing = 0u32
     touch_bars(mut b)
     let blank = b.shapes[i].text.len() == 0u64
+    // A frame keeps its old name rather than none.
+    if blank && b.shapes[i].kind == .Frame && b.before.len() == 1u64 {
+        b.shapes[i].text = b.before[0].shape.text.clone()
+        remake(mut b, i)
+    }
     if b.shapes[i].kind == .Text && blank {
         let _ = try b.shapes.remove(i)
         if !b.fresh && b.before.len() == 1u64 {
@@ -817,7 +878,7 @@ pub fn Board.type_text(mut b: Board, codes: [u32]) {
     let to = std.num.max(b.caret, b.anchor)
     let text: Vec<u32> = []
     for j in 0..from { text.push(b.shapes[i].text[j]) }
-    for j in 0..codes.len() { text.push(codes[j]) }
+    for j in 0..codes.len() { text.push(if codes[j] == 10u32 && b.shapes[i].kind == .Frame { 32u32 } else { codes[j] }) }
     b.caret = text.len()
     b.anchor = b.caret
     for j in to..b.shapes[i].text.len() { text.push(b.shapes[i].text[j]) }
@@ -926,7 +987,7 @@ priv fn typing_key(mut b: Board, code: u64, ctrl: bool, shift: bool) -> bool {
             return true
         }
         0x0D => {
-            if ctrl { stop_typing(mut b) } else { b.type_text([10u32]) }
+            if ctrl || b.shapes[i].kind == .Frame { stop_typing(mut b) } else { b.type_text([10u32]) }
             return true
         }
         0x41 => {

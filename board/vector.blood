@@ -346,15 +346,44 @@ priv fn stream(mut f: Pdf, head: str, data: [u8]) {
 
 /// The same as `svg`, as a PDF file with a single page.
 pub fn Board.pdf(mut b: Board) -> Option<Vec<u8>> {
+    let f = new_pdf()
+    let done = Map.new<u64, u64>()
+    let .Some(page) = add_page(mut f, mut b, mut done) else { return .None }
+    finish_pdf(mut f, [page])
+    .Some(f.out)
+}
+
+/// A PDF file with a page for every frame, in reading order.
+pub fn Board.frames_pdf(mut b: Board) -> Option<Vec<u8>> {
+    let f = new_pdf()
+    let done = Map.new<u64, u64>()
+    let pages: Vec<u64> = []
+    for n in 0..b.frame_count() {
+        b.pick_frame(n)
+        if add_page(mut f, mut b, mut done) is .Some(page) { pages.push(page) }
+    }
+    b.pick_none()
+    if pages.len() == 0u64 { return .None }
+    finish_pdf(mut f, pages)
+    .Some(f.out)
+}
+
+priv fn new_pdf() -> Pdf {
+    let f = Pdf {}
+    put(mut f.out, "%PDF-1.7\n%")
+    for v in [0xE2u8, 0xE3u8, 0xCFu8, 0xD3u8, 0x0Au8] { f.out.push(v) }
+    // Objects 1 and 2: the catalogue and the list of pages, written last.
+    for _ in 0..2u64 { f.starts.push(0u64) }
+    f
+}
+
+/// Adds a page with what is picked, or everything, and returns its object's number. `done` holds the
+/// photos other pages have added already.
+priv fn add_page(mut f: Pdf, mut b: Board, mut done: Map<u64, u64>) -> Option<u64> {
     let .Some(shot) = posed(mut b, FINER) else { return .None }
     let d = drawing_of(shot)
     // 72 points to the inch against 96 units, and no page may be longer than 14,400 points.
     let scale = low(0.75, 14400.0 / high(d.w, d.h))
-    let f = Pdf {}
-    put(mut f.out, "%PDF-1.7\n%")
-    for v in [0xE2u8, 0xE3u8, 0xCFu8, 0xD3u8, 0x0Au8] { f.out.push(v) }
-    // Objects 1 to 4: the catalogue, the pages, the page, and what the page uses, written last.
-    for _ in 0..4u64 { f.starts.push(0u64) }
     let page: Vec<u8> = []
     put_fine(mut page, scale)
     put(mut page, "0 0 ")
@@ -369,7 +398,7 @@ pub fn Board.pdf(mut b: Board) -> Option<Vec<u8>> {
     put(mut page, "re f\n")
     let shades: Vec<u64> = []
     let names = ""
-    let done = Map.new<u64, u64>()
+    let used: Vec<u64> = []
     for i in 0..d.pieces.len() {
         let piece = d.pieces[i]
         let shade = (piece.alpha * 1000.0 + 0.5).to_u64()
@@ -380,6 +409,9 @@ pub fn Board.pdf(mut b: Board) -> Option<Vec<u8>> {
             if known == 0u64 {
                 known = pdf_photo(mut f, shot.photos[p.image].bytes, shot.images[p.image])
                 done.insert(p.image, known)
+            }
+            if !used.contains(known) {
+                used.push(known)
                 names = "${names}/P${known} ${known} 0 R"
             }
             put(mut page, "q ")
@@ -420,17 +452,24 @@ pub fn Board.pdf(mut b: Board) -> Option<Vec<u8>> {
         let digits = if a >= 1000u64 { "1" } else { "0.${a / 100u64}${a / 10u64 % 10u64}${a % 10u64}" }
         states = "${states}/G${a}<</ca ${digits}>>"
     }
+    object(mut f)
+    put(mut f.out, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 ")
+    put_num(mut f.out, d.w * scale)
+    put_num(mut f.out, d.h * scale)
+    put(mut f.out, "]/Contents ${content} 0 R/Resources<</ExtGState<<${states}>>/XObject<<${names}>>>>/Group<</S/Transparency/CS/DeviceRGB>>>>\nendobj\n")
+    let page = f.starts.len()
+    unposed(mut b, move shot)
+    .Some(page)
+}
+
+/// Writes the lists every PDF ends with.
+priv fn finish_pdf(mut f: Pdf, pages: [u64]) {
     f.starts[0] = f.out.len()
     put(mut f.out, "1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
     f.starts[1] = f.out.len()
-    put(mut f.out, "2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n")
-    f.starts[2] = f.out.len()
-    put(mut f.out, "3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 ")
-    put_num(mut f.out, d.w * scale)
-    put_num(mut f.out, d.h * scale)
-    put(mut f.out, "]/Contents ${content} 0 R/Resources 4 0 R/Group<</S/Transparency/CS/DeviceRGB>>>>\nendobj\n")
-    f.starts[3] = f.out.len()
-    put(mut f.out, "4 0 obj\n<</ExtGState<<${states}>>/XObject<<${names}>>>>\nendobj\n")
+    put(mut f.out, "2 0 obj\n<</Type/Pages/Kids[")
+    for i in 0..pages.len() { put(mut f.out, "${pages[i]} 0 R ") }
+    put(mut f.out, "]/Count ${pages.len()}>>\nendobj\n")
     let list = f.out.len()
     put(mut f.out, "xref\n0 ${f.starts.len() + 1u64}\n0000000000 65535 f \n")
     for i in 0..f.starts.len() {
@@ -442,8 +481,6 @@ pub fn Board.pdf(mut b: Board) -> Option<Vec<u8>> {
         put(mut f.out, " 00000 n \n")
     }
     put(mut f.out, "trailer\n<</Size ${f.starts.len() + 1u64}/Root 1 0 R>>\nstartxref\n${list}\n%%EOF\n")
-    unposed(mut b, move shot)
-    .Some(f.out)
 }
 
 priv fn put_colour(mut out: Vec<u8>, colour: u32) {

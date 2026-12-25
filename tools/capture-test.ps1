@@ -26,7 +26,7 @@ try {
   $was = Get-Print; Draw 400 300; Check 'the pen is ready' ((Get-Print) -ne $was)
   # From the menu, onto the board that is open.
   $b = [LyneProbe]::Grab($h); $more = [math]::Floor(($b.Width - 342) / 2) + 317; $b.Dispose()
-  Send 0x201 1 $more 39; Send 0x202 0 $more 39; Send 0x201 1 $more 160; Send 0x202 0 $more 160; $cover = Wait-Cover
+  Send 0x201 1 $more 39; Send 0x202 0 $more 39; Send 0x201 1 $more 193; Send 0x202 0 $more 193; $cover = Wait-Cover
   To-Cover 0x201 1 100 100; To-Cover 0x200 1 200 180; To-Cover 0x202 0 250 190; Start-Sleep -Milliseconds 1500; $sizes = @(Get-Photos "$data\board-2.lyne") -join ' '
   Check "from the menu it joins the board that is open ($sizes)" ($sizes -match '150x90' -and $sizes -match '320x200' -and (Names) -eq 'board-2.lyne board.lyne current.txt'); Close-App
   $p = Start-Process $exe '-new' -PassThru; Find-App; $blank = Get-Print

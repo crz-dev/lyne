@@ -464,6 +464,8 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
         0x0104 | 0x0105 => { return m.w == 0x12u64 }
         _ => { return false }
     }
+    // Names for frames, before the first one is drawn.
+    if b.framing() && !b.glyphs.contains(0x46u32) { for c in board.FRAME_LETTERS.chars() { teach(mut b, mut s.fonts, c + 0u32) } }
     true
 }
 
@@ -492,7 +494,7 @@ priv fn clipboard_key(hwnd: u64, mut b: board.Board, mut s: Session, key: u64) n
     }
     if b.copy_picked() {
         s.copied_at = lyne.win.Sys.clipboard_count()
-        if key == 0x58u64 { b.erase_picked() }
+        if key == 0x58u64 { b.cut_picked() }
     }
 }
 
@@ -563,7 +565,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let _ = lyne.win.Sys.attribute(hwnd, 3u32, 1u32, 4u32)
     let _ = lyne.win.Sys.set_slot(hwnd, PICTURE, lyne.win.Sys.memory_dc(0u64))
     // An Excalidraw file is taken in once the window is up.
-    let foreign = has_ending(given, ".excalidraw")
+    let foreign = has_ending(given, ".excalidraw") || has_ending(given, ".excalidrawlib")
     let (saved, home) = first_board(k, if foreign || fresh { "" } else { given })
     let b = saved.board
     let place = saved.place
@@ -692,7 +694,10 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             let wanted = b.wanted
             b.wanted = .Nothing
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Snip { snip_here(hwnd, mut b) } else if wanted == .Rename {
+            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Snip { snip_here(hwnd, mut b) } else if wanted == .Library { show_library(mut b, home, mut session.fonts, "") } else if wanted == .Keep { keep_shape(hwnd, mut b, home, mut session.fonts) } else if wanted == .Insert { insert_shape(hwnd, mut b, path) } else if wanted == .Frames { save_frames(hwnd, mut b, home) } else if wanted == .Discard && b.on_shelf() { discard_shape(hwnd, mut b) } else if wanted == .Rename && b.on_shelf() {
+                rename_shape(hwnd, mut b)
+                for i in 0..b.card_count() { for c in b.card_title(i) { teach(mut b, mut session.fonts, board.INTERFACE + c) } }
+            } else if wanted == .Rename {
                 if rename_board(hwnd, mut b, mut home, place) {
                     kept = b.edits
                     kept_place = place

@@ -13,8 +13,8 @@ namespace board
 priv const MAGIC: u32 = 0x454E594C
 /// Version 2 had no turned shapes, version 3 no photos, and version 4 no post-its, no colours in
 /// characters, and nothing locked or cropped. Version 5 had no square lines and no colours outside
-/// the palette. All of them are still read.
-priv const VERSION: u32 = 6
+/// the palette, and version 6 no frames. All of them are still read.
+priv const VERSION: u32 = 7
 
 /// Where the window was. Empty (`right <= left`) means unknown.
 @derive(Copy, Eq, Show)
@@ -199,7 +199,7 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
     let b = Board.new(k)
     b.tool = match next(mut r, bytes) {
         0 => Tool.Select, 1 => Tool.Hand, 2 => Tool.Eraser, 3 => Tool.Laser
-        n => if n >= 16u32 && n < 32u32 && n != 30u32 { Tool.Draw { kind: KINDS[(n - 16u32).to_u64()] } } else { Tool.Select }
+        n => if n >= 16u32 && n < 33u32 && n != 30u32 { Tool.Draw { kind: KINDS[(n - 16u32).to_u64()] } } else { Tool.Select }
     }
     if b.tool is .Draw { kind } && is_stock(kind) { b.extra = kind }
     let look = next(mut r, bytes)
@@ -247,7 +247,7 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
     for _ in 0..shapes {
         let s = Shape { id: next(mut r, bytes), group: next(mut r, bytes) }
         let kind = next(mut r, bytes).to_u64()
-        if kind >= (if version >= 5u32 { 16u64 } else if version == 4u32 { 15u64 } else { 14u64 }) { return .None }
+        if kind >= (if version >= 7u32 { 17u64 } else if version >= 5u32 { 16u64 } else if version == 4u32 { 15u64 } else { 14u64 }) { return .None }
         s.kind = KINDS[kind]
         s.style = next_style(mut r, bytes)
         s.seed = next(mut r, bytes)
@@ -255,6 +255,7 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
         s.z = next_pt(mut r, bytes)
         s.bow = next_f32(mut r, bytes)
         if version >= 3u32 { s.turn = wrapped(next_f32(mut r, bytes)) }
+        if s.kind == .Frame { s.turn = 0.0 }
         s.font = next_f32(mut r, bytes)
         if version >= 5u32 { s.locked = (next(mut r, bytes) & 1u32) != 0u32 }
         s.from = Bind { id: next(mut r, bytes), u: next_f32(mut r, bytes), v: next_f32(mut r, bytes) }

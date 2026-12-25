@@ -1,0 +1,168 @@
+/// Frames: named areas of the board. Whatever lies in one moves and is copied along with it, and
+/// it can be saved as a picture by itself. Nothing is written down about what belongs to which
+/// frame: where things are says it all.
+namespace board
+
+/// Room between a frame put around something and what is in it.
+priv const FRAME_ROOM: f32 = 28.0
+
+/// Whether `s` belongs in the frame `f`: its middle is in there, and it isn't the bigger of the two.
+priv fn lies_in(f: Shape, s: Shape) -> bool {
+    if f.id == s.id { return false }
+    let a = if s.kind == .Frame { box_of(s) } else { s.bounds }
+    size_of(a) < size_of(box_of(f)) && inside(box_of(f), middle(a))
+}
+
+priv fn picked_frames(b: Board) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..b.shapes.len() { if b.shapes[i].on && b.shapes[i].kind == .Frame { out.push(i) } }
+    out
+}
+
+/// The biggest of `frames` that takes shape `i` along.
+priv fn taken_by(b: Board, frames: Vec<u64>, i: u64) -> Option<u64> {
+    if b.shapes[i].locked { return .None }
+    let out: Option<u64> = .None
+    let most: f32 = 0.0
+    for n in 0..frames.len() {
+        let j = frames[n]
+        if !lies_in(b.shapes[j], b.shapes[i]) { continue }
+        let size = size_of(box_of(b.shapes[j]))
+        if size > most {
+            most = size
+            out = .Some(j)
+        }
+    }
+    out
+}
+
+/// Marks what the picked frames take along, until the change is over.
+priv fn bring_along(mut b: Board) {
+    let frames = picked_frames(b)
+    if frames.len() == 0u64 { return }
+    for i in 0..b.shapes.len() { if !b.shapes[i].on && taken_by(b, frames, i).is_some() { b.shapes[i].along = true } }
+}
+
+priv fn let_go(mut b: Board) { for i in 0..b.shapes.len() { if b.shapes[i].along { b.shapes[i].along = false } } }
+
+/// Whether a frame is picked.
+priv fn some_frame(b: Board) -> bool { picked_frames(b).len() > 0u64 }
+
+/// Whether only frames are picked.
+priv fn only_frames(b: Board) -> bool {
+    for i in 0..b.shapes.len() { if b.shapes[i].on && b.shapes[i].kind != .Frame { return false } }
+    some_frame(b)
+}
+
+/// The frame that is picked, if everything else that is picked lies in it.
+priv fn framed(b: Board) -> Option<u64> {
+    let out: Option<u64> = .None
+    for i in 0..b.shapes.len() {
+        if !b.shapes[i].on || b.shapes[i].kind != .Frame { continue }
+        let all = true
+        for j in 0..b.shapes.len() { if b.shapes[j].on && j != i && !lies_in(b.shapes[i], b.shapes[j]) { all = false } }
+        if all { out = .Some(i) }
+    }
+    out
+}
+
+/// The topmost frame `p` is in.
+priv fn frame_at(b: Board, p: Pt) -> Option<u64> {
+    let i = b.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        if b.shapes[i].kind == .Frame && inside(box_of(b.shapes[i]), p) { return .Some(i) }
+    }
+    .None
+}
+
+/// The number at the end of a name lyne gave a frame, or 0.
+priv fn frame_number(text: Vec<u32>) -> u32 {
+    let start = "Frame "
+    if text.len() <= start.len() || text.len() > 12u64 { return 0u32 }
+    let n = 0u32
+    for i in 0..text.len() {
+        if i < start.len() {
+            if text[i] != start.byte(i).to_u32() { return 0u32 }
+        } else {
+            if text[i] < 48u32 || text[i] > 57u32 { return 0u32 }
+            n = n * 10u32 + text[i] - 48u32
+        }
+    }
+    n
+}
+
+priv fn next_frame_name(b: Board) -> Vec<u32> {
+    let n = 0u32
+    for i in 0..b.shapes.len() { if b.shapes[i].kind == .Frame { n = std.num.max(n, frame_number(b.shapes[i].text)) } }
+    codes_of("Frame ${n + 1u32}")
+}
+
+/// Puts a frame around what is picked, ready for its name.
+priv fn wrap_picked(mut b: Board) {
+    if picked_count(b) == 0u64 || is_held(b) || b.drag != .None { return }
+    stop_crop(mut b)
+    let a = grown(picked_box(b), FRAME_ROOM)
+    unpick(mut b)
+    let s = Shape { id: new_id(mut b), kind: .Frame, style: Style { size: 0, line: 1 }, a: Pt { x: a.x0, y: a.y0 }, z: Pt { x: a.x1, y: a.y1 }, text: next_frame_name(b) }
+    build(mut s, b.glyphs)
+    let at = b.shapes.len()
+    record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
+    b.shapes.push(s)
+    touch_at(mut b, at)
+    edit_text(mut b, at)
+}
+
+/// The part of a shape's surroundings where a click is about its words while they are being edited.
+priv fn writing_area(s: Shape) -> Area {
+    if s.kind != .Frame || s.letters.len() == 0u64 { return s.bounds }
+    joined(label_box(s), around(Pt { x: s.letters[0].x, y: s.letters[0].y - s.fit * 0.3 }, s.fit))
+}
+
+/// Whether frames may be named soon, so the letters for that should be taught.
+pub fn Board.framing(b: Board) -> bool { b.tool == Tool.Draw { kind: .Frame } || picked_count(b) > 0u64 }
+
+/// The letters lyne names frames with.
+pub const FRAME_LETTERS: str = "Frame 0123456789"
+
+// ---- Saving each by itself ----
+
+/// Whether frame `f` comes before `g` the way a page is read: beside each other from left to right,
+/// and otherwise from top to bottom.
+priv fn reads_first(f: Area, g: Area) -> bool {
+    let shared = low(f.y1, g.y1) - high(f.y0, g.y0)
+    if shared > low(f.y1 - f.y0, g.y1 - g.y0) * 0.5 { f.x0 < g.x0 } else { f.y0 < g.y0 }
+}
+
+/// Every frame, in reading order.
+priv fn frames_in_order(b: Board) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..b.shapes.len() {
+        if b.shapes[i].kind != .Frame { continue }
+        let at = out.len()
+        while at > 0u64 && reads_first(box_of(b.shapes[i]), box_of(b.shapes[out[at - 1u64]])) { at -= 1u64 }
+        let _ = try out.insert(at, i)
+    }
+    out
+}
+
+pub fn Board.frame_count(b: Board) -> u64 {
+    let n = 0u64
+    for i in 0..b.shapes.len() { if b.shapes[i].kind == .Frame { n += 1u64 } }
+    n
+}
+
+/// The name of the frame that would be saved by itself now, empty when it would be something else.
+pub fn Board.framed_name(b: Board) -> Vec<u32> { if framed(b) is .Some(i) { b.shapes[i].text.clone() } else { [] } }
+
+/// Picks nothing but frame `n` in reading order, so `picture` and the others give just that.
+pub fn Board.pick_frame(mut b: Board, n: u64) {
+    let all = frames_in_order(b)
+    unpick(mut b)
+    if n < all.len() { b.shapes[all[n]].on = true }
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+/// Ends what `pick_frame` began.
+pub fn Board.pick_none(mut b: Board) { unpick(mut b) }
