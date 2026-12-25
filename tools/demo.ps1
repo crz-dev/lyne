@@ -28,13 +28,13 @@ function Curve([scriptblock]$f, [int]$n = 60) { $xy = foreach ($i in 0..$n) { & 
 function Key([int]$code) { Send 0x100 $code 0 0; Send 0x101 $code 0 0; Start-Sleep -Milliseconds 15 }
 function Write-Text($text) { foreach ($c in $text.ToCharArray()) { if ($c -eq "`n") { Key 13 } else { [void][LyneProbe]::PostMessage($h, 0x102, [IntPtr][int]$c, [IntPtr]0) } }; Start-Sleep -Milliseconds 40 }
 function Label($text) { Key 13; Write-Text $text; Key 27 }
-# Chooses a style: 'ink' 0-7, 'size', 'line' or 'fill' 0-2. Shapes and lines have the last three behind a button.
-function Look($what, [int]$n, [bool]$Lined = $true, [bool]$Closed = $true) {
-  $x = [math]::Floor(($w - (241 + $(if ($Lined) { 66 } else { 96 }))) / 2) + 6
+# Chooses a style: 'ink' 0-7, 'size', 'line' or 'fill' 0-2, 'path' 0-1. Shapes and lines have the last three behind a button.
+function Look($what, [int]$n, [bool]$Lined = $true) {
+  $x = [math]::Floor(($w - (268 + $(if ($Lined) { 66 } else { 96 }))) / 2) + 6
   if ($what -eq 'ink') { Click ($x + 27 * $n + 13) ($tall - 36); return }
-  if (-not $Lined) { Click ($x + 229 + 32 * $n + 16) ($tall - 36); return }
-  $x += 229 + 33; $rows = $(if ($Closed) { 3 } else { 2 }); $row = switch ($what) { 'size' { 0 } 'line' { 1 } 'fill' { 2 } }
-  Click $x ($tall - 36); Click ($x + 112 - 10 - 38 * (3 - $n) + 19) ($tall - 52 - 14 - 16 - 38 * $rows + 8 + 38 * $row + 19); Click $x ($tall - 36)
+  if (-not $Lined) { Click ($x + 256 + 32 * $n + 16) ($tall - 36); return }
+  $x += 256 + 33; $row = switch ($what) { 'size' { 0 } 'line' { 1 } default { 2 } }; $of = $(if ($what -eq 'path') { 2 } else { 3 })
+  Click $x ($tall - 36); Click ($x + 112 - 10 - 38 * ($of - $n) + 19) ($tall - 52 - 14 - 16 - 38 * 3 + 8 + 38 * $row + 19); Click $x ($tall - 36)
 }
 # Picks one of the shapes, from left to right.
 function Shape([int]$n) { Key 0x53; Click ([math]::Floor(($w - 342) / 2) - 76 + 38 * $n + 19) 97 }
@@ -50,7 +50,7 @@ Stroke 500,170,720,310; Label 'Sketch it'
 Key 0x44; Look ink 3; Look fill 2
 Stroke 850,160,1050,330; Label 'Good?'
 # Arrows that stick
-Key 0x41; Look ink 0 $true $false
+Key 0x41; Look ink 0
 Stroke 340,245,515,240; Key 0x41; Stroke 705,240,870,245
 Key 0x41; Stroke 950,325,610,300; Stroke 780,342,790,410
 Key 0x1B; Key 0x54; Click 820 440; Write-Text 'not yet'; Key 27
@@ -59,8 +59,8 @@ Shape 6; Look ink 7; Look fill 2; Stroke 130,430,330,560; Label 'cloud'; Stroke 
 Shape 7; Look ink 4; Look fill 0; Stroke 400,430,520,570
 Shape 5; Look ink 2; Look fill 2; Stroke 980,430,1090,540; Stroke 1035,402,1062,408
 # Marker, then pen
-Key 0x4D; Look ink 4 $false $false; Stroke 610,508,800,504
-Key 0x50; Look ink 0 $false $false
+Key 0x4D; Look ink 4 $false; Stroke 610,508,800,504
+Key 0x50; Look ink 0 $false
 Curve { param($t) (590 + 230 * $t); (505 + 22 * [math]::Sin($t * 19) * (1 - 0.4 * $t)) } 110
 Curve { param($t) $a = $t * 6.28 * 2.6; (900 + $a * 2.6 * [math]::Cos($a)); (540 + $a * 2.6 * [math]::Sin($a)) } 130
 # A post-it: its own colours sit where the others do.

@@ -93,6 +93,7 @@ priv fn settle_changes(mut b: Board) {
 }
 
 priv fn same(s: Shape, t: Shape) -> bool {
+    if s.kind.straight() && !same_course(s, Course { a: t.a, z: t.z, pts: t.pts.clone() }) { return false }
     s.style == t.style && s.group == t.group && s.bow == t.bow && s.turn == t.turn && s.font == t.font && s.from == t.from && s.to == t.to && s.text == t.text && s.locked == t.locked
         && s.crop.x0 == t.crop.x0 && s.crop.y0 == t.crop.y0 && s.crop.x1 == t.crop.x1 && s.crop.y1 == t.crop.y1
         && s.a.x == t.a.x && s.a.y == t.a.y && s.z.x == t.z.x && s.z.y == t.z.y
@@ -235,8 +236,7 @@ priv fn turn_handle(b: Board) -> Pt {
 
 /// The three handles of a line, in pixels: its ends, and its middle, which bends it.
 priv fn line_handles(b: Board, s: Shape) -> [Pt; 3] {
-    let c = elbow(s.a, s.z, s.bow)
-    [to_screen(b, s.a), to_screen(b, s.z), to_screen(b, between(between(s.a, c, 0.5), between(c, s.z, 0.5), 0.5))]
+    [to_screen(b, s.a), to_screen(b, s.z), to_screen(b, halfway_of(s))]
 }
 
 /// What a drag starting at the pixel `p` would do to the picked shapes, or `.None`.
@@ -246,7 +246,9 @@ priv fn handle_at(b: Board, p: Pt) -> Drag {
     let near = 9.0 * b.k
     if only_picked(b) is .Some(i) && b.shapes[i].kind.straight() {
         let at = line_handles(b, b.shapes[i])
-        for j in 0..3u64 { if apart(at[j], p) <= near { return Drag.End { which: j.to_u32() } } }
+        for j in 0..(if bends(b.shapes[i]) { 3u64 } else { 2u64 }) { if apart(at[j], p) <= near { return Drag.End { which: j.to_u32() } } }
+        // The words are in the way of the middle handle, and stand in for it.
+        if bends(b.shapes[i]) && b.shapes[i].text.len() > 0u64 && inside(label_box(b.shapes[i]), b.to_board(p)) { return Drag.End { which: 2 } }
         return .None
     }
     if b.cropping == 0u32 && apart(turn_handle(b), p) <= near { return .Turn }
@@ -424,7 +426,7 @@ priv fn size_to(mut b: Board, edges: u32, at: Pt) {
         let was = b.before[n].shape
         b.shapes[i].a = Pt { x: ox + (was.a.x - ox) * sx, y: oy + (was.a.y - oy) * sy }
         b.shapes[i].z = Pt { x: ox + (was.z.x - ox) * sx, y: oy + (was.z.y - oy) * sy }
-        for j in 0..was.pts.len() { b.shapes[i].pts[j] = Pt { x: ox + (was.pts[j].x - ox) * sx, y: oy + (was.pts[j].y - oy) * sy } }
+        if is_square(was) { lay(mut b, i) } else { for j in 0..was.pts.len() { b.shapes[i].pts[j] = Pt { x: ox + (was.pts[j].x - ox) * sx, y: oy + (was.pts[j].y - oy) * sy } } }
         if was.kind == .Text { b.shapes[i].font = limit(was.font * (if corner { sx } else { 1.0 }), 4.0, 2000.0) }
         if turn != 0.0 {
             // The middle has moved, so put the opposite corner back where it was.
@@ -463,6 +465,7 @@ priv fn turn_to(mut b: Board, at: Pt) {
         } else if was.kind.straight() {
             b.shapes[i].a = turned(was.a, c, spin)
             b.shapes[i].z = turned(was.z, c, spin)
+            if is_square(was) { lay(mut b, i) }
         } else {
             let m = middle(box_of(was))
             let to = turned(m, c, spin)
@@ -481,7 +484,18 @@ priv fn turn_to(mut b: Board, at: Pt) {
 priv fn end_to(mut b: Board, which: u32, at: Pt) {
     let .Some(i) = only_picked(b) else { return }
     touch_at(mut b, i)
-    if which == 2u32 {
+    if which == 2u32 && is_square(b.shapes[i]) {
+        b.shapes[i].bow = 0.0
+        let c = course(b, b.shapes[i])
+        if bar_at(c.pts) is .Some(j) {
+            let off = if is_upright(c.pts, j) { at.x - c.pts[j].x } else { at.y - c.pts[j].y }
+            // Near where it would go by itself, it does.
+            if off.abs() * scale(b) >= 5.0 * b.k { b.shapes[i].bow = off }
+        }
+    } else if which == 2u32 {
+        // Its words may have been taken by any of their letters.
+        let grab = if b.before.len() == 1u64 && b.before[0].shape.text.len() > 0u64 { halfway_of(b.before[0].shape) } else { b.from }
+        let at = Pt { x: at.x - b.from.x + grab.x, y: at.y - b.from.y + grab.y }
         let a = b.shapes[i].a
         let z = b.shapes[i].z
         let len = high(apart(a, z), 1.0)
@@ -509,11 +523,7 @@ priv fn end_to(mut b: Board, which: u32, at: Pt) {
             b.shapes[i].to = bind
         }
     }
-    if b.shapes[i].kind == .Arrow {
-        let ends = settled(b, b.shapes[i])
-        b.shapes[i].a = ends.0
-        b.shapes[i].z = ends.1
-    }
+    if b.shapes[i].kind.straight() { lay(mut b, i) }
     build(mut b.shapes[i], b.glyphs)
     touch_at(mut b, i)
 }
@@ -665,7 +675,7 @@ priv fn ungroup(mut b: Board) {
     settle_changes(mut b)
 }
 
-/// Applies the part of `style` named by `what` (0 colour, 1 fill, 2 size, 3 line) to what is
+/// Applies the part of `style` named by `what` (0 colour, 1 fill, 2 size, 3 line, 4 square) to what is
 /// picked and to whatever is drawn next.
 priv fn restyle(mut b: Board, what: u64, value: u32) {
     // Post-its keep a colour of their own.
@@ -683,8 +693,15 @@ priv fn restyle(mut b: Board, what: u64, value: u32) {
             if !b.shapes[i].on { continue }
             let kind = b.shapes[i].kind
             if kind == .Image { continue }
-            if (what == 1u64 && (!kind.closed() || kind == .Note)) || (what == 3u64 && (kind.inked() || kind == .Text || kind == .Note)) { continue }
+            if (what == 1u64 && (!kind.closed() || kind == .Note)) || (what == 3u64 && (kind.inked() || kind == .Text || kind == .Note)) || (what == 4u64 && !kind.straight()) { continue }
+            let was = b.shapes[i].style.square
             b.shapes[i].style = styled(b.shapes[i].style, what, value)
+            // A bend means something else on the other kind of line.
+            if b.shapes[i].style.square != was {
+                b.shapes[i].bow = 0.0
+                touch_at(mut b, i)
+                lay(mut b, i)
+            }
             if what == 2u64 && (kind == .Text || kind == .Note || b.shapes[i].text.len() > 0u64) { b.shapes[i].font = font_on(kind, value) }
             remake(mut b, i)
         }
@@ -695,7 +712,7 @@ priv fn restyle(mut b: Board, what: u64, value: u32) {
 }
 
 priv fn styled(s: Style, what: u64, value: u32) -> Style {
-    match what { 0 => Style { color: value, ..s }, 1 => Style { fill: value, ..s }, 2 => Style { size: value, ..s }, _ => Style { line: value, ..s } }
+    match what { 0 => Style { color: value, ..s }, 1 => Style { fill: value, ..s }, 2 => Style { size: value, ..s }, 4 => Style { square: value, ..s }, _ => Style { line: value, ..s } }
 }
 
 priv fn font_for(size: u32) -> f32 { match size { 0 => 19.0, 1 => 26.0, _ => 42.0 } }
@@ -719,7 +736,7 @@ priv fn write_at(mut b: Board, at: Pt) {
     while i > 0u64 {
         i -= 1u64
         let kind = b.shapes[i].kind
-        if !b.shapes[i].locked && (kind == .Text || kind.closed()) && touches(b.shapes[i], at, 2.0) > 0u64 {
+        if !b.shapes[i].locked && kind.writable() && touches(b.shapes[i], at, if kind.straight() { 6.0 / b.zoom } else { 2.0 }) > 0u64 {
             edit_text(mut b, i)
             return
         }
@@ -744,11 +761,11 @@ priv fn write_at(mut b: Board, at: Pt) {
 
 /// Starts editing the text of shape `i`, with all of it selected.
 priv fn edit_text(mut b: Board, i: u64) {
-    if b.shapes[i].locked || !(b.shapes[i].kind == .Text || b.shapes[i].kind.closed()) { return }
+    if b.shapes[i].locked || !b.shapes[i].kind.writable() { return }
     unpick(mut b)
     b.before.clear()
     b.before.push(Was { at: i, shape: b.shapes[i].clone() })
-    if b.shapes[i].kind.closed() && b.shapes[i].kind != .Note && b.shapes[i].text.len() == 0u64 { b.shapes[i].font = font_for(b.style.size) * 0.85 }
+    if b.shapes[i].kind != .Text && b.shapes[i].kind != .Note && b.shapes[i].text.len() == 0u64 { b.shapes[i].font = font_for(b.style.size) * 0.85 }
     build(mut b.shapes[i], b.glyphs)
     b.editing = b.shapes[i].id
     b.fresh = false
@@ -762,8 +779,8 @@ priv fn edit_text(mut b: Board, i: u64) {
 
 priv fn stop_typing(mut b: Board) {
     let .Some(i) = find(b, b.editing) else { return }
-    b.editing = 0u32
     touch_at(mut b, i)
+    b.editing = 0u32
     touch_bars(mut b)
     let blank = b.shapes[i].text.len() == 0u64
     if b.shapes[i].kind == .Text && blank {
@@ -775,6 +792,8 @@ priv fn stop_typing(mut b: Board) {
         if b.shapes.len() == 0u64 { b.touch_all() }
         return
     }
+    // Without words their size means nothing.
+    if blank && !b.fresh && b.before.len() == 1u64 { b.shapes[i].font = b.before[0].shape.font }
     if b.fresh {
         record(mut b, [Change { at: i, was: .None, now: .Some(b.shapes[i].clone()) }].to_vec())
     } else {
@@ -785,12 +804,13 @@ priv fn stop_typing(mut b: Board) {
     touch_bars(mut b)
 }
 
-/// Whether typed characters go into the board, or the search for one.
-pub fn Board.typing(b: Board) -> bool { b.editing != 0u32 || b.finder.open }
+/// Whether typed characters go into the board, the search for one, or the code of a colour.
+pub fn Board.typing(b: Board) -> bool { b.editing != 0u32 || b.finder.open || b.sheet == .Dyes }
 
 /// Types `codes` over the selected characters. Their glyphs must be in `glyphs` already.
 pub fn Board.type_text(mut b: Board, codes: [u32]) {
     if b.finder.open { finder_type(mut b, codes); return }
+    if b.sheet == .Dyes { hex_type(mut b, codes); return }
     let .Some(i) = find(b, b.editing) else { return }
     touch_at(mut b, i)
     let from = std.num.min(b.caret, b.anchor)
@@ -810,6 +830,7 @@ pub fn Board.type_text(mut b: Board, codes: [u32]) {
 /// The selected characters of the text being edited.
 pub fn Board.selected_text(b: Board) -> Vec<u32> {
     let out: Vec<u32> = []
+    if b.sheet == .Dyes { return codes_of(hex_of(shown_dye(b) - CUSTOM)) }
     if find(b, b.editing) is .Some(i) {
         for j in std.num.min(b.caret, b.anchor)..std.num.max(b.caret, b.anchor) { out.push(b.shapes[i].text[j]) }
     }

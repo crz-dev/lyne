@@ -5,14 +5,16 @@
 ///   window (left, top, right, bottom, maximised), number of glyphs, number of shapes,
 ///   the glyphs, the shapes, number of photos, the photos, then a 64-bit checksum.
 ///
+/// A style, or the colour of post-its, whose colour is 255 is followed by one outside the palette.
 /// The photo of each shape that shows one is followed by the part of it that is shown.
 /// The glyphs of every character used are saved too, so opening a board never waits for a font.
 namespace board
 
 priv const MAGIC: u32 = 0x454E594C
 /// Version 2 had no turned shapes, version 3 no photos, and version 4 no post-its, no colours in
-/// characters, and nothing locked or cropped. All of them are still read.
-priv const VERSION: u32 = 5
+/// characters, and nothing locked or cropped. Version 5 had no square lines and no colours outside
+/// the palette. All of them are still read.
+priv const VERSION: u32 = 6
 
 /// Where the window was. Empty (`right <= left`) means unknown.
 @derive(Copy, Eq, Show)
@@ -35,7 +37,12 @@ priv fn tool_number(t: Tool) -> u32 {
     match t { .Select => 0u32, .Hand => 1u32, .Eraser => 2u32, .Laser => 3u32, .Draw { kind } => 16u32 + number(kind).to_u32() }
 }
 
-priv fn put_style(mut out: std.bytes.Bytes, s: Style) { out.push_u32_le(s.color | (s.fill << 8u32) | (s.size << 16u32) | (s.line << 24u32)) }
+/// Colours outside the palette don't fit in one byte.
+priv fn short_color(color: u32) -> u32 { if is_custom(color) { 255u32 } else { color } }
+priv fn put_style(mut out: std.bytes.Bytes, s: Style) {
+    out.push_u32_le(short_color(s.color) | (s.fill << 8u32) | (s.size << 16u32) | (s.line << 24u32) | (s.square << 28u32))
+    if is_custom(s.color) { out.push_u32_le(s.color) }
+}
 priv fn put_pt(mut out: std.bytes.Bytes, p: Pt) {
     out.push_u32_le(p.x.to_bits())
     out.push_u32_le(p.y.to_bits())
@@ -46,7 +53,8 @@ pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
     out.push_u32_le(MAGIC)
     out.push_u32_le(VERSION)
     out.push_u32_le(tool_number(b.tool))
-    out.push_u32_le((if b.light { 1u32 } else { 0u32 }) | (if b.dots { 2u32 } else { 0u32 }) | (b.note_color << 8u32))
+    out.push_u32_le((if b.light { 1u32 } else { 0u32 }) | (if b.dots { 2u32 } else { 0u32 }) | (short_color(b.note_color) << 8u32))
+    if is_custom(b.note_color) { out.push_u32_le(b.note_color) }
     put_style(mut out, b.style)
     for v in [b.cam.x, b.cam.y, b.zoom] { out.push_u32_le(v.to_bits()) }
     for v in [place.left, place.top, place.right, place.bottom] { out.push_u32_le((v.to_i64() & 0xFFFFFFFFi64).to_u32()) }
@@ -169,8 +177,12 @@ priv fn next_count(mut r: Reader, bytes: [u8], size: u64) -> u64 {
 
 priv fn next_style(mut r: Reader, bytes: [u8]) -> Style {
     let v = next(mut r, bytes)
-    let s = Style { color: v & 0xFFu32, fill: (v >> 8u32) & 0xFFu32, size: (v >> 16u32) & 0xFFu32, line: v >> 24u32 }
-    if s.color.to_u64() >= COLORS || s.fill > 2u32 || s.size > 2u32 || s.line > 2u32 { r.bad = true }
+    let s = Style { color: v & 0xFFu32, fill: (v >> 8u32) & 0xFFu32, size: (v >> 16u32) & 0xFFu32, line: (v >> 24u32) & 15u32, square: v >> 28u32 }
+    if s.color == 255u32 {
+        s.color = next(mut r, bytes)
+        if !is_custom(s.color) { r.bad = true }
+    } else if s.color.to_u64() >= COLORS { r.bad = true }
+    if s.square > 1u32 || s.fill > 2u32 || s.size > 2u32 || s.line > 2u32 { r.bad = true }
     s
 }
 
@@ -193,7 +205,11 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
     let look = next(mut r, bytes)
     b.light = (look & 1u32) != 0u32
     b.dots = (look & 2u32) != 0u32
-    if version >= 5u32 { b.note_color = std.num.min((look >> 8u32) & 0xFFu32, 7u32) }
+    if version >= 5u32 {
+        b.note_color = (look >> 8u32) & 0xFFu32
+        if b.note_color == 255u32 { b.note_color = next(mut r, bytes) }
+        if b.note_color.to_u64() >= COLORS && !is_custom(b.note_color) { return .None }
+    }
     b.style = next_style(mut r, bytes)
     b.cam = next_pt(mut r, bytes)
     b.zoom = next_f32(mut r, bytes)

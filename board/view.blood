@@ -22,6 +22,7 @@ priv const NOTE_INK: u32 = 0xFF2B2A33
 
 priv fn theme(b: Board) -> Theme { if b.light { LIGHT } else { DARK } }
 priv fn ink_of(b: Board, color: u32) -> u32 {
+    if is_custom(color) { return 0xFF000000u32 | (color - CUSTOM) }
     let i = std.num.min(color.to_u64(), COLORS - 1u64)
     if b.light { LIGHT_INKS[i] } else { DARK_INKS[i] }
 }
@@ -54,6 +55,8 @@ priv const BOARDS: u64 = 74
 priv const MENU: u64 = 75
 priv const KEYS: u64 = 76
 priv const INKS: u64 = 41
+/// Behind the palette, every other colour.
+priv const DYES: u64 = 49
 priv const FILLS: u64 = 51
 priv const SIZES: u64 = 54
 priv const LINES: u64 = 57
@@ -77,6 +80,10 @@ priv const OPEN_CARD: u64 = 91
 priv const RENAME: u64 = 92
 priv const DISCARD: u64 = 93
 priv const SNIP: u64 = 94
+priv const PATHS: u64 = 95
+priv const ALIGN: u64 = 97
+priv const ALIGNS: u64 = 101
+priv const SPREADS: u64 = 107
 /// A divider between buttons, and the parts of a bar that are not a button.
 priv const GAP: u64 = 99
 priv const BAR: u64 = 1000
@@ -110,13 +117,17 @@ priv fn button_name(b: Board, id: u64) -> str {
         81 => "Cut   Ctrl X", 82 => "Copy   Ctrl C", 83 => "Paste   Ctrl V", 84 => "Select all   Ctrl A", 85 => "Bring to front   ]", 86 => "Send to back   ["
         87 => "Group   Ctrl G", 88 => "Ungroup   Ctrl Shift G", 89 => "Copy as a picture   Ctrl Shift C", 90 => "Show everything   Shift 1"
         91 => "Open   Enter", 92 => "Rename   F2", 93 => "Delete   Del", 94 => "Part of the screen"
+        49 => "More colours", 95 => "Straight or bent", 96 => "Right angles", 97 => "Line up"
+        101 => "Left edges   Ctrl Shift Left", 102 => "Centres", 103 => "Right edges   Ctrl Shift Right"
+        104 => "Top edges   Ctrl Shift Up", 105 => "Middles", 106 => "Bottom edges   Ctrl Shift Down"
+        107 => "Same distance across", 108 => "Same distance down"
         51 => "No fill", 52 => "Shaded", 53 => "Solid"
         54 => "Small", 55 => "Medium", 56 => "Large"
         57 => "Hand-drawn", 58 => "Clean", 59 => "Dashed"
         61 => "Duplicate   Ctrl D", 62 => "Delete   Del"
         63 => if is_held(b) { "Unlock   Ctrl L" } else { "Lock   Ctrl L" }
         64 => if b.cropping != 0u32 { "Done   Enter" } else { "Crop   C" }
-        _ => ""
+        _ => if id >= CELLS && id < USED + b.used.len() { hex_of(dye_of(b, id) - CUSTOM) } else { "" }
     }
 }
 
@@ -129,7 +140,7 @@ priv fn button_width(bar: Bar, id: u64) -> f32 {
     if id == LEVEL { return 54.0 }
     if id == MENU { return 48.0 + bar.room }
     if id == STYLE { return 66.0 }
-    if id >= INKS && id < INKS + COLORS { return 27.0 }
+    if id >= INKS && id <= DYES { return 27.0 }
     bar.wide
 }
 
@@ -143,9 +154,10 @@ priv fn bar_width(bar: Bar) -> f32 {
 priv fn bar_area(b: Board, bar: Bar) -> Area { Area { x0: bar.x, y0: bar.y, x1: bar.x + bar_width(bar) * b.k, y1: bar.y + (bar.tall + 12.0) * b.k } }
 
 /// What can be chosen for what is picked, or for the current tool: whether there is a colour and
-/// size at all, a kind of line, and a fill.
-priv fn traits(b: Board) -> (bool, bool, bool) {
-    if b.editing != 0u32 { return (true, false, false) }
+/// size at all, a kind of line, a fill, and a way for the line to go.
+priv fn traits(b: Board) -> (bool, bool, bool, bool) {
+    if b.editing != 0u32 { return (true, false, false, false) }
+    let straight = false
     let styled = false
     let lined = false
     let closed = false
@@ -157,22 +169,24 @@ priv fn traits(b: Board) -> (bool, bool, bool) {
             styled = true
             if kind == .Note { continue }
             if kind.closed() { closed = true }
+            if kind.straight() { straight = true }
             if !kind.inked() && kind != .Text { lined = true }
         }
-        return (styled, lined, closed)
+        return (styled, lined, closed, straight)
     }
-    if b.tool is .Draw { kind } { return (true, !kind.inked() && kind != .Text && kind != .Note, kind.closed() && kind != .Note) }
-    (false, false, false)
+    if b.tool is .Draw { kind } { return (true, !kind.inked() && kind != .Text && kind != .Note, kind.closed() && kind != .Note, kind.straight()) }
+    (false, false, false, false)
 }
 
 /// The buttons at the bottom: colours, then the sizes, or one button for size, line and fill
 /// together where all of them matter, then what can be done with what is picked.
 priv fn style_ids(b: Board) -> Vec<u64> {
     if is_held(b) { return [LOCK, DUPLICATE].to_vec() }
-    let (styled, lined, _) = traits(b)
+    let (styled, lined, _, _) = traits(b)
     let ids: Vec<u64> = []
     if styled {
         for i in 0..COLORS { ids.push(INKS + i) }
+        ids.push(DYES)
         ids.push(GAP)
         if lined { ids.push(STYLE) } else { for i in 0..3u64 { ids.push(SIZES + i) } }
     }
@@ -289,13 +303,31 @@ priv fn press(mut b: Board, id: u64) {
         return
     }
     // These open something, or shut it again.
-    let sheet = match id { 16 => Sheet.Tools, 75 => Sheet.Main, 65 => Sheet.Look, 66 => Sheet.Actions, 76 => Sheet.Keys, _ => Sheet.Nothing }
+    let sheet = match id { 16 => Sheet.Tools, 75 => Sheet.Main, 65 => Sheet.Look, 66 => Sheet.Actions, 76 => Sheet.Keys, 49 => Sheet.Dyes, _ => Sheet.Nothing }
     if sheet != .Nothing {
         // Opening a menu isn't a reason to lose what is picked, but files need finished words.
         if sheet == .Main { stop_typing(mut b) }
         toggle_sheet(mut b, sheet)
         return
     }
+    if id == ALIGN {
+        // In the same place as the list it was on.
+        let free = b.sheet_free
+        let at = b.sheet_at
+        toggle_sheet(mut b, .Align)
+        b.sheet_free = free
+        b.sheet_at = at
+        touch_bars(mut b)
+        return
+    }
+    if id >= ALIGNS && id < SPREADS + 2u64 { line_up(mut b, id - ALIGNS); return }
+    if id >= CELLS && id < USED + b.used.len() {
+        b.hex.clear()
+        let dye = dye_of(b, id)
+        restyle(mut b, 0u64, dye)
+        return
+    }
+    if id >= PATHS && id < PATHS + 2u64 { restyle(mut b, 4u64, (id - PATHS).to_u32()); return }
     if id >= INKS && id < INKS + COLORS { restyle(mut b, 0u64, (id - INKS).to_u32()); return }
     if id >= FILLS && id < FILLS + 3u64 { restyle(mut b, 1u64, (id - FILLS).to_u32()); return }
     if id >= SIZES && id < SIZES + 3u64 { restyle(mut b, 2u64, (id - SIZES).to_u32()); return }
@@ -379,7 +411,7 @@ priv fn touch_button(mut b: Board, id: u64) {
 priv const TIP_SIZE: f32 = 12.5
 
 /// Whether a tooltip is waiting to be shown, so `show_tip` should be called shortly.
-pub fn Board.tip_due(b: Board) -> bool { !b.finder.open && (b.sheet == .Nothing || (b.sheet == .Shapes && in_strip(b.hover)) || (b.sheet == .Look && on_sheet(b, b.hover))) && b.hover != 0u64 && b.hover != BAR && !b.known && b.drag == .None }
+pub fn Board.tip_due(b: Board) -> bool { !b.finder.open && (b.sheet == .Nothing || (b.sheet == .Shapes && in_strip(b.hover)) || ((b.sheet == .Look || b.sheet == .Align) && on_sheet(b, b.hover))) && b.hover != 0u64 && b.hover != BAR && !b.known && b.drag == .None }
 
 pub fn Board.show_tip(mut b: Board) {
     if !b.tip_due() { return }
@@ -511,7 +543,7 @@ priv fn add_shape(b: Board, s: Shape, a: Area, mut scene: ink.Scene) {
     }
     if s.kind == .Note {
         add_note(b, s, fade, c, mut scene)
-        dye = NOTE_INK
+        dye = note_ink(s.style.color)
     }
     if s.style.fill == 2u32 && s.kind.closed() && s.area.len() > 2u64 {
         let from = scene.segs.len()
@@ -552,7 +584,7 @@ priv fn add_note(b: Board, s: Shape, fade: f32, c: Area, mut scene: ink.Scene) {
             if i > 0u64 { scene.segs.push(ink.Seg { x0: p.x, y0: p.y, x1: q.x, y1: q.y }) }
             p = q
         }
-        if coat.1 == 0.0 { mark(mut scene, from, NOTES[std.num.min(s.style.color.to_u64(), 7u64)], fade, true, c, false) } else { mark(mut scene, from, 0xFF000000u32, coat.1 * dark * fade, true, c, false) }
+        if coat.1 == 0.0 { mark(mut scene, from, paper_of(s.style.color), fade, true, c, false) } else { mark(mut scene, from, 0xFF000000u32, coat.1 * dark * fade, true, c, false) }
     }
 }
 
@@ -646,7 +678,7 @@ priv fn add_selection(b: Board, a: Area, mut scene: ink.Scene) {
     }
     if only_picked(b) is .Some(i) && b.shapes[i].kind.straight() {
         let at = line_handles(b, b.shapes[i])
-        for j in 0..3u64 { add_handle(at[j], 5.5 * k, 5.5 * k, k, t, j == 2u64, mut scene) }
+        for j in 0..(if bends(b.shapes[i]) && b.shapes[i].text.len() == 0u64 { 3u64 } else { 2u64 }) { add_handle(at[j], 5.5 * k, 5.5 * k, k, t, j == 2u64, mut scene) }
         return
     }
     if n > 1u64 {
@@ -718,6 +750,13 @@ priv fn add_caret(b: Board, s: Shape, t: Theme, mut scene: ink.Scene) {
         mark(mut scene, from, t.accent, 0.35, true, bounds, false)
         i = j + 1u64
     }
+    if s.letters.len() == 0u64 && s.kind != .Text {
+        // Nothing written yet: show where it will go.
+        let c = if s.kind.straight() { halfway_of(s) } else { turned(middle(page(s.kind, s.a, s.z)), m, s.turn) }
+        let p = to_screen(b, turned(Pt { x: c.x, y: c.y - s.font * 0.6 }, c, s.turn))
+        let q = to_screen(b, turned(Pt { x: c.x, y: c.y + s.font * 0.6 }, c, s.turn))
+        add_line([p.x, p.y, q.x, q.y], 0.9 * b.k, t.accent, 1.0, false, mut scene)
+    }
     if b.caret < s.letters.len() {
         let l = s.letters[b.caret]
         let p = to_screen(b, turned(Pt { x: l.x, y: l.y - rise * 0.95 }, m, s.turn))
@@ -749,21 +788,21 @@ priv fn is_active(b: Board, id: u64) -> bool {
     let s = shown_style(b)
     if id == LOCK { return is_held(b) }
     if id == CROP { return b.cropping != 0u32 }
-    id == INKS + s.color.to_u64() || id == FILLS + s.fill.to_u64() || id == SIZES + s.size.to_u64() || id == LINES + s.line.to_u64()
+    id == INKS + s.color.to_u64() || id == FILLS + s.fill.to_u64() || id == SIZES + s.size.to_u64() || id == LINES + s.line.to_u64() || id == PATHS + s.square.to_u64() || (id == DYES && is_custom(s.color))
 }
 
 /// Whether the sheet behind button `id` is open.
 priv fn is_open(b: Board, id: u64) -> bool {
     match id {
         16 => b.sheet == .Tools, 75 => b.sheet == .Main, 65 => b.sheet == .Look
-        66 => b.sheet == .Actions && !b.sheet_free
+        66 => (b.sheet == .Actions || b.sheet == .Align) && !b.sheet_free
         _ => false
     }
 }
 
 /// The background of a button, 0 for none.
 priv fn backing(b: Board, id: u64, t: Theme) -> u32 {
-    if is_active(b, id) { return if id >= FILLS && id <= STYLE { t.soft } else { t.active } }
+    if is_active(b, id) { return if (id >= FILLS && id <= STYLE) || id >= PATHS { t.soft } else { t.active } }
     if id == b.hover || is_open(b, id) { t.hover } else { 0u32 }
 }
 
@@ -793,6 +832,9 @@ priv fn icon(o: Pt, k: f32, xy: [f32], r: f32, ink: u32, mut scene: ink.Scene) {
     add_line(v, r * k, ink, 1.0, true, mut scene)
 }
 
+/// The line `xy`, on its side when `over`.
+priv fn laid(xy: [f32; 4], over: bool) -> [f32; 4] { if over { [xy[1], xy[0], xy[3], xy[2]] } else { xy } }
+
 /// A small clean version of a shape, as its own icon.
 priv fn shape_icon(o: Pt, k: f32, kind: Kind, a: Pt, z: Pt, ink: u32, mut scene: ink.Scene) {
     let line = outline(kind, a, z)
@@ -809,8 +851,20 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
     if id == TOOLS && stand_in(b) != TOOLS { add_icon(b, stand_in(b), a, t, mut scene); return }
     let o = Pt { x: (a.x0 + a.x1) * 0.5 - 10.0 * k, y: (a.y0 + a.y1) * 0.5 - 10.0 * k }
     let c = if is_active(b, id) { t.lit } else { t.plain }
-    if id >= INKS && id < INKS + COLORS {
-        let ink = if noted(b) { NOTES[id - INKS] } else { ink_of(b, (id - INKS).to_u32()) }
+    if id == DYES && !is_active(b, DYES) {
+        // A ring of the palette.
+        let m = middle(a)
+        for i in 0..6u64 {
+            let turn = i.to_f32() * 1.0471976 - 1.5707963
+            let p = Pt { x: m.x + std.f32.cos(turn) * 5.2 * k, y: m.y + std.f32.sin(turn) * 5.2 * k }
+            let r = (if id == b.hover { 3.1 } else { 2.5 }) * k
+            scene.panels.push(ink.Panel { x0: p.x - r, y0: p.y - r, x1: p.x + r, y1: p.y + r, radius: r, ink: ink_of(b, i.to_u32() + 2u32) })
+        }
+        return
+    }
+    if id >= INKS && id <= DYES {
+        let color = if id == DYES { shown_style(b).color } else { (id - INKS).to_u32() }
+        let ink = if noted(b) { paper_of(color) } else { ink_of(b, color) }
         let m = Pt { x: (a.x0 + a.x1) * 0.5, y: (a.y0 + a.y1) * 0.5 }
         if is_active(b, id) {
             scene.panels.push(ink.Panel { x0: m.x - 11.0 * k, y0: m.y - 11.0 * k, x1: m.x + 11.0 * k, y1: m.y + 11.0 * k, radius: 11.0 * k, ink })
@@ -974,6 +1028,32 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
             icon(o, k, [8.8, 10.0, 11.2, 10.0], 0.9, c, mut scene)
             icon(o, k, [14.8, 10.0, 17.2, 10.0], 0.9, c, mut scene)
         }
+        95 => {
+            icon(o, k, [3.0, 16.0, 16.0, 5.0], 0.8, c, mut scene)
+            icon(o, k, [11.0, 4.4, 16.4, 4.7, 15.4, 10.0], 0.8, c, mut scene)
+        }
+        96 => {
+            icon(o, k, [2.8, 15.5, 9.0, 15.5, 10.0, 14.5, 10.0, 6.0, 11.0, 5.0, 17.0, 5.0], 0.8, c, mut scene)
+            icon(o, k, [14.0, 2.0, 17.2, 5.0, 14.0, 8.0], 0.8, c, mut scene)
+        }
+        101 | 102 | 103 | 104 | 105 | 106 => {
+            // A line, and two bars against it.
+            let how = id - ALIGNS
+            let line = match how % 3u64 { 0 => 3.0f32, 1 => 10.0f32, _ => 17.0f32 }
+            icon(o, k, laid([line, 2.5, line, 17.5], how >= 3u64), 0.7, c, mut scene)
+            for bar in [(6.8f32, 11.0f32), (13.2f32, 6.0f32)] {
+                let from = match how % 3u64 { 0 => 6.4f32, 1 => 10.0 - bar.1 * 0.5, _ => 13.6 - bar.1 }
+                icon(o, k, laid([from, bar.0, from + bar.1, bar.0], how >= 3u64), 1.5, c, mut scene)
+            }
+        }
+        107 => {
+            for x in [3.0f32, 17.0] { icon(o, k, [x, 3.0, x, 17.0], 0.7, c, mut scene) }
+            icon(o, k, [10.0, 6.5, 10.0, 13.5], 1.9, c, mut scene)
+        }
+        108 => {
+            for y in [3.0f32, 17.0] { icon(o, k, [3.0, y, 17.0, y], 0.7, c, mut scene) }
+            icon(o, k, [6.5, 10.0, 13.5, 10.0], 1.9, c, mut scene)
+        }
         61 => {
             icon(o, k, [7.5, 7.0, 15.8, 7.0, 16.5, 7.7, 16.5, 15.8, 15.8, 16.5, 7.7, 16.5, 7.0, 15.8, 7.0, 7.5, 7.5, 7.0], 0.8, c, mut scene)
             icon(o, k, [13.0, 4.2, 12.3, 3.5, 4.2, 3.5, 3.5, 4.2, 3.5, 12.3, 4.2, 13.0], 0.8, c, mut scene)
@@ -1028,7 +1108,7 @@ priv fn add_interface(b: Board, a: Area, mut scene: ink.Scene) {
                 scene.panels.push(ink.Panel { x0: split, y0: at.y0 + 8.0 * k, x1: split + k, y1: at.y1 - 8.0 * k, radius: 0.0, ink: t.edge })
                 continue
             }
-            let dye = id >= INKS && id < INKS + COLORS
+            let dye = id >= INKS && id <= DYES
             let mine = !on_sheet(b, id)
             let fill = if mine { backing(b, id, t) } else { 0u32 }
             if fill != 0u32 && !dye { scene.panels.push(ink.Panel { x0: at.x0 + k, y0: at.y0, x1: at.x1 - k, y1: at.y1, radius: 9.0 * k, ink: fill }) }

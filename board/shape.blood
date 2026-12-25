@@ -29,12 +29,14 @@ pub fn Kind.closed(k: Kind) -> bool {
 pub fn Kind.rigid(k: Kind) -> bool { k == .Text || k == .Image }
 
 pub fn Kind.straight(k: Kind) -> bool { k == .Line || k == .Arrow }
+/// Can hold words.
+pub fn Kind.writable(k: Kind) -> bool { k == .Text || k.closed() || k.straight() }
 pub fn Kind.inked(k: Kind) -> bool { k == .Pen || k == .Marker }
 
-/// `color` picks from the palette. `fill`: 0 none, 1 hatched, 2 solid. `size`: 0 to 2.
-/// `line`: 0 drawn by hand, 1 clean, 2 dashed.
+/// `color` picks from the palette, or is one of its own (see `CUSTOM`). `fill`: 0 none, 1 hatched, 2 solid. `size`: 0 to 2.
+/// `line`: 0 drawn by hand, 1 clean, 2 dashed. `square`: 1 for a line that turns at right angles only.
 @derive(Copy, Eq, Show)
-pub struct Style { color: u32 = 0, fill: u32 = 0, size: u32 = 1, line: u32 = 0 }
+pub struct Style { color: u32 = 0, fill: u32 = 0, size: u32 = 1, line: u32 = 0, square: u32 = 0 }
 
 /// The end of an arrow that follows shape `id`, aiming at (`u`, `v`) of its half width and height
 /// from its middle. An `id` of 0 is a loose end.
@@ -63,9 +65,11 @@ pub struct Shape {
     /// How far a box or text is turned about its middle, in radians. Its corners, letters and
     /// label stay as if it were upright; everything else below is already turned.
     turn: f32 = 0.0
-    /// How far a line's middle is pushed sideways, as a share of its length.
+    /// How far a line's middle is pushed sideways, as a share of its length. For a square one, how
+    /// far its middle stretch is from where it would go by itself.
     bow: f32 = 0.0
-    /// The smoothed path of a pen, and how hard it pressed (0 to 1) at each point.
+    /// The smoothed path of a pen, and how hard it pressed (0 to 1) at each point. For a square
+    /// line, its corners.
     pts: Vec<Pt> = []
     press: Vec<f32> = []
     /// Unicode characters.
@@ -184,6 +188,7 @@ priv fn touches(s: Shape, p: Pt, slack: f32) -> u64 {
         let m = if i == 0u64 || n.lift { n } else { s.path[i - 1u64] }
         if off_line(p, m, n) <= n.r + slack { return 2u64 }
     }
+    if s.kind.straight() && s.text.len() > 0u64 && inside(label_box(s), p) { return 2u64 }
     if !s.kind.closed() || !encloses(s.area, p) { return 0u64 }
     if s.style.fill != 0u32 { return 2u64 }
     for i in 0..s.letters.len() {

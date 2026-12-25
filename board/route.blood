@@ -1,0 +1,311 @@
+/// The way of lines and arrows: straight, bent by their middle, or square, turning only at right
+/// angles and going around the shapes they join.
+namespace board
+
+/// Where a line begins and ends, and for a square one the corners between, ends included.
+priv struct Course { a: Pt, z: Pt, pts: Vec<Pt> = [] }
+
+/// One end of a square line. `side` is the side of the shape it was drawn to (0 right, 1 below,
+/// 2 left, 3 above, 4 for none), and `off` how far from the middle of that side.
+@derive(Copy)
+priv struct Dock { bound: bool = false, box: Area, side: u64 = 4, off: f32 = 0.0 }
+
+/// How far a square line goes straight on before it may turn, where there is room.
+priv const STUB: f32 = 24.0
+
+priv fn is_square(s: Shape) -> bool { s.kind.straight() && s.style.square != 0u32 }
+
+/// Works out where `s` goes on the board as it is now.
+priv fn course(b: Board, s: Shape) -> Course {
+    if is_square(s) { return square_course(b, s) }
+    if s.kind != .Arrow { return Course { a: s.a, z: s.z } }
+    let ends = settled(b, s)
+    Course { a: ends.0, z: ends.1 }
+}
+
+priv fn put_course(mut s: Shape, c: Course) {
+    s.a = c.a
+    s.z = c.z
+    s.pts = c.pts.clone()
+    s.press = Vec.filled<f32>(c.pts.len(), 0.5)
+}
+
+/// Lays shape `i` out again after something about it changed. It still has to be built.
+priv fn lay(mut b: Board, i: u64) {
+    let c = course(b, b.shapes[i])
+    put_course(mut b.shapes[i], c)
+}
+
+priv fn same_course(s: Shape, c: Course) -> bool {
+    if s.a.x != c.a.x || s.a.y != c.a.y || s.z.x != c.z.x || s.z.y != c.z.y || s.pts.len() != c.pts.len() { return false }
+    for i in 0..c.pts.len() { if s.pts[i].x != c.pts[i].x || s.pts[i].y != c.pts[i].y { return false } }
+    true
+}
+
+priv fn side_way(side: u64) -> Pt { match side { 0 => Pt { x: 1.0, y: 0.0 }, 1 => Pt { x: 0.0, y: 1.0 }, 2 => Pt { x: -1.0, y: 0.0 }, _ => Pt { x: 0.0, y: -1.0 } } }
+
+priv fn dock(b: Board, bind: Bind, loose: Pt) -> Dock {
+    let .Some(i) = find(b, bind.id) else { return Dock { box: around(loose, 0.0) } }
+    let box = upright_box(b.shapes[i])
+    let m = middle(box)
+    let p = aim_point(b, bind, loose)
+    let w = high((box.x1 - box.x0) * 0.5, 0.01)
+    let h = high((box.y1 - box.y0) * 0.5, 0.01)
+    // Arrows aim at a little over half the way out: see `bind_at`.
+    let u = (p.x - m.x) / w / 0.55
+    let v = (p.y - m.y) / h / 0.55
+    // Let go well inside the shape, any side will do.
+    if high(u.abs(), v.abs()) < 0.8 { return Dock { bound: true, box } }
+    let flat = u.abs() >= v.abs()
+    let share = limit(if flat { v } else { u }, -0.8, 0.8)
+    // Near enough to the middle of a side is the middle.
+    if share.abs() < 0.35 { share = 0.0 }
+    Dock { bound: true, box, side: if flat { if u > 0.0 { 0u64 } else { 2u64 } } else if v > 0.0 { 1u64 } else { 3u64 }, off: share * (if flat { h } else { w }) }
+}
+
+/// Where a line leaves `d` on `side`, `off` from the middle of it.
+priv fn door(d: Dock, side: u64, off: f32) -> Pt {
+    let m = middle(d.box)
+    match side { 0 => Pt { x: d.box.x1, y: m.y + off }, 1 => Pt { x: m.x + off, y: d.box.y1 }, 2 => Pt { x: d.box.x0, y: m.y + off }, _ => Pt { x: m.x + off, y: d.box.y0 } }
+}
+
+/// The same, on the outline as it is drawn and a little short of it.
+priv fn doorstep(b: Board, bind: Bind, d: Dock, side: u64, off: f32, gap: f32) -> Pt {
+    let p = door(d, side, off)
+    if !d.bound { return p }
+    let way = side_way(side)
+    let m = middle(d.box)
+    let deep = if way.x != 0.0 { (d.box.x1 - d.box.x0) * 0.5 } else { (d.box.y1 - d.box.y0) * 0.5 }
+    let near = Pt { x: p.x - way.x * deep, y: p.y - way.y * deep }
+    let at = stop_at(b, bind, Pt { x: p.x + way.x * 40.0, y: p.y + way.y * 40.0 }, near, gap)
+    if at.x == near.x && at.y == near.y { Pt { x: p.x + way.x * gap, y: p.y + way.y * gap } } else { at }
+}
+
+/// Whether the upright or level line from `p` to `q` runs through `a`.
+priv fn runs_through(p: Pt, q: Pt, a: Area) -> bool { low(p.x, q.x) < a.x1 && high(p.x, q.x) > a.x0 && low(p.y, q.y) < a.y1 && high(p.y, q.y) > a.y0 }
+
+/// How bad a way is: its length, more for each corner, and far more for running through the shapes
+/// `a` and `z` it joins or back over itself.
+priv fn price(v: [Pt; 6], a: Dock, z: Dock, room_a: Area, room_z: Area) -> f32 {
+    let sum: f32 = 0.0
+    let dx: f32 = 0.0
+    let dy: f32 = 0.0
+    for i in 0..5u64 {
+        let p = v[i]
+        let q = v[i + 1u64]
+        let len = (q.x - p.x).abs() + (q.y - p.y).abs()
+        if len < 0.01 { continue }
+        let nx = (q.x - p.x) / len
+        let ny = (q.y - p.y) / len
+        sum += len
+        if dx != 0.0 || dy != 0.0 {
+            let along = dx * nx + dy * ny
+            if along < -0.5 { sum += 3000.0 } else if along < 0.5 { sum += 45.0 }
+        }
+        dx = nx
+        dy = ny
+        // The first and last stretch touch the shape they belong to.
+        if a.bound && i > 0u64 && runs_through(p, q, room_a) { sum += 4000.0 }
+        if z.bound && i < 4u64 && runs_through(p, q, room_z) { sum += 4000.0 }
+    }
+    sum
+}
+
+/// Whether the first (or `last`) stretch of `v` that goes anywhere is level.
+priv fn starts_level(v: [Pt; 6], last: bool) -> bool {
+    for n in 0..5u64 {
+        let i = if last { 4u64 - n } else { n }
+        let across = (v[i + 1u64].x - v[i].x).abs()
+        let down = (v[i + 1u64].y - v[i].y).abs()
+        if across + down > 0.01 { return across > down }
+    }
+    true
+}
+
+/// The offsets that let two sides facing each other be joined without a small step in the line.
+priv fn evened(a: Dock, z: Dock, oa: f32, oz: f32, flat: bool) -> (f32, f32) {
+    let (ma, mz) = (middle(a.box), middle(z.box))
+    let step = if flat { mz.y - ma.y } else { mz.x - ma.x }
+    if oa != 0.0 || oz != 0.0 || step.abs() > 16.0 || !(a.bound || z.bound) { return (oa, oz) }
+    let ra = if flat { a.box.y1 - a.box.y0 } else { a.box.x1 - a.box.x0 }
+    let rz = if flat { z.box.y1 - z.box.y0 } else { z.box.x1 - z.box.x0 }
+    // A loose end stays where it was put.
+    let part: f32 = if !a.bound { 0.0 } else if !z.bound { 1.0 } else { 0.5 }
+    if (a.bound && step.abs() * part > ra * 0.35) || (z.bound && step.abs() * (1.0 - part) > rz * 0.35) { return (oa, oz) }
+    (step * part, step * (part - 1.0))
+}
+
+priv fn square_course(b: Board, s: Shape) -> Course {
+    let a = dock(b, s.from, s.a)
+    let z = dock(b, s.to, s.z)
+    let (ma, mz) = (middle(a.box), middle(z.box))
+    let level = (mz.x - ma.x).abs() >= (mz.y - ma.y).abs()
+    // Shapes close together leave less room between them.
+    let across = high(z.box.x0 - a.box.x1, a.box.x0 - z.box.x1)
+    let down = high(z.box.y0 - a.box.y1, a.box.y0 - z.box.y1)
+    let mx = if across > 0.0 { low(STUB, across * 0.5) } else { STUB }
+    let my = if down > 0.0 { low(STUB, down * 0.5) } else { STUB }
+    let room_a = Area { x0: a.box.x0 - mx * 0.9, y0: a.box.y0 - my * 0.9, x1: a.box.x1 + mx * 0.9, y1: a.box.y1 + my * 0.9 }
+    let room_z = Area { x0: z.box.x0 - mx * 0.9, y0: z.box.y0 - my * 0.9, x1: z.box.x1 + mx * 0.9, y1: z.box.y1 + my * 0.9 }
+    let best: [Pt; 6] = [s.a, s.a, s.a, s.z, s.z, s.z]
+    let least: f32 = 1.0e18
+    let ways: (u64, u64, f32, f32) = (0u64, 0u64, 0.0f32, 0.0f32)
+    for i in 0..(if a.bound { 4u64 } else { 1u64 }) {
+        for j in 0..(if z.bound { 4u64 } else { 1u64 }) {
+            let oa = if i == a.side { a.off } else { 0.0 }
+            let oz = if j == z.side { z.off } else { 0.0 }
+            // A loose end takes whichever side faces the other one.
+            let si = if a.bound { i } else if z.bound { (j + 2u64) % 4u64 } else { 0u64 }
+            let sj = if z.bound { j } else if a.bound { (i + 2u64) % 4u64 } else { 0u64 }
+            if (si + 2u64) % 4u64 == sj {
+                let e = evened(a, z, oa, oz, si % 2u64 == 0u64)
+                oa = e.0
+                oz = e.1
+            }
+            let p = door(a, i, oa)
+            let q = door(z, j, oz)
+            let (wa, wz) = (side_way(i), side_way(j))
+            let p1 = if a.bound { Pt { x: p.x + wa.x * mx, y: p.y + wa.y * my } } else { p }
+            let q1 = if z.bound { Pt { x: q.x + wz.x * mx, y: q.y + wz.y * my } } else { q }
+            let extra: f32 = 0.0
+            if a.side != 4u64 && i != a.side { extra += 60.0 }
+            if z.side != 4u64 && j != z.side { extra += 60.0 }
+            let half = between(p1, q1, 0.5)
+            for x in [half.x, p1.x, q1.x, a.box.x0 - mx, a.box.x1 + mx, z.box.x0 - mx, z.box.x1 + mx] {
+                let v: [Pt; 6] = [p, p1, Pt { x, y: p1.y }, Pt { x, y: q1.y }, q1, q]
+                let cost = price(v, a, z, room_a, room_z) + extra + (x - half.x).abs() * 0.1
+                if !a.bound && starts_level(v, false) != level { cost += 60.0 }
+                if !z.bound && starts_level(v, true) != level { cost += 60.0 }
+                if cost < least - 0.01 {
+                    least = cost
+                    best = v
+                    ways = (i, j, oa, oz)
+                }
+            }
+            for y in [half.y, p1.y, q1.y, a.box.y0 - my, a.box.y1 + my, z.box.y0 - my, z.box.y1 + my] {
+                let v: [Pt; 6] = [p, p1, Pt { x: p1.x, y }, Pt { x: q1.x, y }, q1, q]
+                let cost = price(v, a, z, room_a, room_z) + extra + (y - half.y).abs() * 0.1
+                if !a.bound && starts_level(v, false) != level { cost += 60.0 }
+                if !z.bound && starts_level(v, true) != level { cost += 60.0 }
+                if cost < least - 0.01 {
+                    least = cost
+                    best = v
+                    ways = (i, j, oa, oz)
+                }
+            }
+        }
+    }
+    let gap = 5.0 + thickness(s.kind, s.style.size)
+    if a.bound { best[0] = doorstep(b, s.from, a, ways.0, ways.2, gap) }
+    if z.bound { best[5] = doorstep(b, s.to, z, ways.1, ways.3, gap) }
+    let pts = corners_only(best)
+    pushed(mut pts, s.bow)
+    Course { a: pts[0], z: pts[pts.len() - 1u64], pts }
+}
+
+/// Leaves out points where the line goes straight on.
+priv fn corners_only(v: [Pt; 6]) -> Vec<Pt> {
+    let out: Vec<Pt> = [v[0]]
+    for i in 1..6u64 {
+        let p = out[out.len() - 1u64]
+        if apart(p, v[i]) < 0.01 && !(i == 5u64 && out.len() == 1u64) { continue }
+        if out.len() > 1u64 {
+            let o = out[out.len() - 2u64]
+            let same_x = (o.x - p.x).abs() < 0.01 && (v[i].x - p.x).abs() < 0.01
+            let same_y = (o.y - p.y).abs() < 0.01 && (v[i].y - p.y).abs() < 0.01
+            if same_x || same_y {
+                out[out.len() - 1u64] = v[i]
+                continue
+            }
+        }
+        out.push(v[i])
+    }
+    if out.len() == 1u64 { out.push(v[5]) }
+    out
+}
+
+/// The stretch of a square line that can be pushed sideways, by the corner it starts at.
+priv fn bar_at(pts: Vec<Pt>) -> Option<u64> { if pts.len() < 4u64 { .None } else { .Some((pts.len() - 2u64) / 2u64) } }
+
+priv fn is_upright(pts: Vec<Pt>, i: u64) -> bool { (pts[i].x - pts[i + 1u64].x).abs() < (pts[i].y - pts[i + 1u64].y).abs() }
+
+/// Pushes the middle stretch of a square line `by` sideways, as far as its ends allow.
+priv fn pushed(mut pts: Vec<Pt>, by: f32) {
+    if by == 0.0 { return }
+    let .Some(i) = bar_at(pts) else { return }
+    let n = pts.len()
+    let upright = is_upright(pts, i)
+    let to = (if upright { pts[i].x } else { pts[i].y }) + by
+    if i == 1u64 {
+        let from = if upright { pts[0].x } else { pts[0].y }
+        let ahead = (if upright { pts[1].x } else { pts[1].y }) > from
+        to = if ahead { high(to, from + 8.0) } else { low(to, from - 8.0) }
+    }
+    if i + 3u64 == n {
+        let end = if upright { pts[n - 1u64].x } else { pts[n - 1u64].y }
+        let ahead = end > (if upright { pts[n - 2u64].x } else { pts[n - 2u64].y })
+        to = if ahead { low(to, end - 14.0) } else { high(to, end + 14.0) }
+    }
+    for j in i..i + 2u64 { if upright { pts[j].x = to } else { pts[j].y = to } }
+}
+
+/// Whether the middle of a line can be dragged.
+priv fn bends(s: Shape) -> bool { !is_square(s) || bar_at(s.pts).is_some() }
+
+/// The middle of a line, where it is dragged by and where its words go.
+priv fn halfway_of(s: Shape) -> Pt {
+    if is_square(s) && s.pts.len() > 1u64 {
+        let at = 0u64
+        if bar_at(s.pts) is .Some(i) { at = i } else {
+            for i in 1..s.pts.len() - 1u64 { if apart(s.pts[i], s.pts[i + 1u64]) > apart(s.pts[at], s.pts[at + 1u64]) { at = i } }
+        }
+        return between(s.pts[at], s.pts[at + 1u64], 0.5)
+    }
+    let c = elbow(s.a, s.z, s.bow)
+    between(between(s.a, c, 0.5), between(c, s.z, 0.5), 0.5)
+}
+
+/// The line through `pts` with its corners rounded.
+priv fn softened(pts: Vec<Pt>, radius: f32) -> Vec<Pt> {
+    let n = pts.len()
+    let out: Vec<Pt> = [pts[0]]
+    for i in 1..n - 1u64 {
+        let c = pts[i]
+        let to_p = high(apart(c, pts[i - 1u64]), 0.001)
+        let to_q = high(apart(c, pts[i + 1u64]), 0.001)
+        let r = low(radius, low(to_p, to_q) * 0.5)
+        let from = between(c, pts[i - 1u64], r / to_p)
+        out.push(from)
+        bend(mut out, from, c, between(c, pts[i + 1u64], r / to_q), 8u64)
+    }
+    out.push(pts[n - 1u64])
+    out
+}
+
+/// Takes the part of a stroke inside `clear` away, to make room for words.
+priv fn opened(mut path: Vec<Node>, clear: Area) {
+    let out: Vec<Node> = []
+    for i in 0..path.len() {
+        let q = path[i]
+        if i == 0u64 || q.lift {
+            if !inside(clear, Pt { x: q.x, y: q.y }) { out.push(q) }
+            continue
+        }
+        let p = path[i - 1u64]
+        // Exactly upright and level lines would divide by nothing.
+        let dx = if q.x == p.x { 1.0e-4 } else { q.x - p.x }
+        let dy = if q.y == p.y { 1.0e-4 } else { q.y - p.y }
+        let (from, to) = crossing(Pt { x: p.x, y: p.y }, Pt { x: p.x + dx, y: p.y + dy }, clear)
+        if from >= to {
+            out.push(q)
+            continue
+        }
+        if from > 0.0 { out.push(Node { x: p.x + dx * from, y: p.y + dy * from, r: p.r + (q.r - p.r) * from }) }
+        if to < 1.0 {
+            out.push(Node { x: p.x + dx * to, y: p.y + dy * to, r: p.r + (q.r - p.r) * to, lift: true })
+            out.push(q)
+        }
+    }
+    path.clear()
+    for n in move out { path.push(n) }
+}

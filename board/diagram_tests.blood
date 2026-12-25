@@ -1,0 +1,259 @@
+namespace board
+
+/// Whether every stretch of `s` is upright or level, and none runs through a shape it joins.
+priv fn tidy_way(b: Board, s: Shape) -> bool {
+    if s.pts.len() < 2u64 { return false }
+    for i in 1..s.pts.len() {
+        let p = s.pts[i - 1u64]
+        let q = s.pts[i]
+        if (p.x - q.x).abs() > 0.01 && (p.y - q.y).abs() > 0.01 { return false }
+        for id in [s.from.id, s.to.id] { if find(b, id) is .Some(j) && runs_through(p, q, grown(box_of(b.shapes[j]), -1.0)) { return false } }
+    }
+    true
+}
+
+priv fn square_tool(mut b: Board) {
+    use_tool(mut b, .Arrow)
+    restyle(mut b, 4u64, 1u32)
+}
+
+test "square arrows turn at right angles and go around what they join, wherever it is" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(400.0, 250.0), at(520.0, 330.0))
+        draw(mut b, .Rect, at(700.0, 250.0), at(820.0, 330.0))
+        square_tool(mut b)
+        b.down(at(515.0, 290.0), false)
+        for i in 1..=20u64 {
+            b.moved(at(515.0 + i.to_f32() * 9.5, 290.0 + (if i < 15u64 { i.to_f32() * 6.0 } else { 0.0 })))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.up()
+        let s = b.shapes[2].clone()
+        assert is_square(s) && s.from.id == b.shapes[0].id && s.to.id == b.shapes[1].id
+        // Side by side, a straight line will do.
+        assert s.pts.len() == 2u64 && near(s.a.y, 290.0) && near(s.z.y, 290.0) && s.a.x > 520.0 && s.a.x < 530.0 && s.z.x < 700.0 && s.z.x > 690.0
+        // Lead the second one all the way round the first.
+        b.key(0x1Bu64, false, false)
+        b.down(at(702.0, 270.0), false)
+        for i in 0..72u64 {
+            let t = i.to_f32() * 0.0872665
+            b.moved(at(402.0 + std.f32.cos(t) * 300.0, 270.0 + std.f32.sin(t) * 210.0))
+            assert tidy_way(b, b.shapes[2])
+            if i % 6u64 == 0u64 { assert stale(mut b, mut px) == 0u64 }
+        }
+        b.up()
+        b.undo()
+        assert same(b.shapes[2], s) && stale(mut b, mut px) == 0u64
+    }
+}
+
+test "the middle of a square arrow can be pushed, and a square one made straight again" {
+    let b = fresh()
+    draw(mut b, .Rect, at(200.0, 200.0), at(300.0, 280.0))
+    draw(mut b, .Ellipse, at(600.0, 400.0), at(700.0, 480.0))
+    square_tool(mut b)
+    drag(mut b, at(298.0, 240.0), at(602.0, 440.0))
+    let s = b.shapes[2].clone()
+    assert s.pts.len() == 4u64 && near(s.pts[1].x, 450.0) && near(s.pts[2].x, 450.0)
+    let m = line_handles(b, s)[2]
+    assert near(m.x, 450.0) && near(m.y, 340.0)
+    drag(mut b, m, at(380.0, 330.0))
+    assert near(b.shapes[2].pts[1].x, 380.0) && near(b.shapes[2].bow, -70.0)
+    // Never past its own end.
+    drag(mut b, at(380.0, 340.0), at(900.0, 340.0))
+    assert b.shapes[2].pts[1].x < b.shapes[2].z.x - 10.0
+    b.undo()
+    assert near(b.shapes[2].pts[1].x, 380.0)
+    b.key(0x1Bu64, false, false)
+    click(mut b, at(380.0, 330.0))
+    assert only_picked(b) is .Some(2)
+    restyle(mut b, 4u64, 0u32)
+    assert !is_square(b.shapes[2]) && b.shapes[2].bow == 0.0 && b.shapes[2].pts.len() == 0u64
+    b.undo()
+    assert is_square(b.shapes[2]) && near(b.shapes[2].pts[1].x, 380.0)
+    // Pens and boxes know nothing of it.
+    b.style = Style { square: 1, ..b.style }
+    draw(mut b, .Pen, at(100.0, 500.0), at(300.0, 560.0))
+    draw(mut b, .Rect, at(100.0, 100.0), at(160.0, 160.0))
+    assert b.shapes[3].style.square == 0u32 && b.shapes[4].style.square == 0u32
+}
+
+test "words on a line sit in a gap in its middle and go along with it" {
+    provide { std.tasks.PoolTasks } {
+        for square in [0u32, 1u32] {
+            for line in 0..3u32 {
+                let b = fresh()
+                let px = Vec.filled<u32>(640000u64, 0u32)
+                b.style = Style { square, line, ..b.style }
+                draw(mut b, .Arrow, at(200.0, 200.0), at(600.0, 420.0))
+                b.key(0x1Bu64, false, false)
+                assert stale(mut b, mut px) == 0u64
+                let m = halfway_of(b.shapes[0])
+                b.double(m)
+                assert b.typing() && stale(mut b, mut px) == 0u64
+                for c in [0x79u32, 0x65u32, 0x73u32] {
+                    b.type_text([c])
+                    assert stale(mut b, mut px) == 0u64
+                }
+                b.key(0x1Bu64, false, false)
+                assert stale(mut b, mut px) == 0u64
+                let s = b.shapes[0].clone()
+                let box = label_box(s)
+                assert inside(box, m) && near(middle(box).x, m.x)
+                for i in 1..s.path.len() {
+                    if s.path[i].lift { continue }
+                    let p = between(Pt { x: s.path[i - 1u64].x, y: s.path[i - 1u64].y }, Pt { x: s.path[i].x, y: s.path[i].y }, 0.5)
+                    assert !inside(grown(box, -0.1), p)
+                }
+                // Its words can be clicked, and dragging them bends it.
+                b.key(0x1Bu64, false, false)
+                click(mut b, at(m.x + 8.0, m.y + 3.0))
+                assert only_picked(b) is .Some(0)
+                b.down(at(m.x + 8.0, m.y + 3.0), false)
+                for i in 1..8u64 {
+                    b.moved(at(m.x + 8.0 + i.to_f32() * 9.0, m.y + 3.0 - i.to_f32() * 8.0))
+                    assert stale(mut b, mut px) == 0u64
+                }
+                b.up()
+                assert b.shapes[0].bow != 0.0 && inside(label_box(b.shapes[0]), halfway_of(b.shapes[0]))
+                b.undo()
+                b.undo()
+                assert b.shapes[0].text.len() == 0u64 && stale(mut b, mut px) == 0u64
+                // Looking but writing nothing leaves nothing to undo.
+                let steps = b.past.len()
+                b.key(0x1Bu64, false, false)
+                b.double(m)
+                b.key(0x1Bu64, false, false)
+                assert b.past.len() == steps && stale(mut b, mut px) == 0u64
+            }
+        }
+    }
+}
+
+test "lining up: edges, middles, even distances, groups and arrows" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(100.0, 100.0), at(160.0, 160.0))
+        draw(mut b, .Rect, at(250.0, 200.0), at(350.0, 240.0))
+        draw(mut b, .Rect, at(600.0, 330.0), at(640.0, 430.0))
+        draw(mut b, .Arrow, at(155.0, 130.0), at(255.0, 220.0))
+        assert b.shapes[3].from.id != 0u32 && b.shapes[3].to.id != 0u32
+        b.key(0x41u64, true, false)
+        assert parts(b).len() == 3u64 && stale(mut b, mut px) == 0u64
+        line_up(mut b, 4u64)
+        for i in 0..3u64 { assert near(middle(box_of(b.shapes[i])).y, 265.0) }
+        assert near(b.shapes[3].a.y, 265.0) && stale(mut b, mut px) == 0u64
+        line_up(mut b, 6u64)
+        assert near(b.shapes[1].a.x - b.shapes[0].z.x, 170.0) && near(b.shapes[2].a.x - b.shapes[1].z.x, 170.0) && b.shapes[2].a.x == 600.0
+        b.undo()
+        b.undo()
+        assert b.shapes[1].a.x == 250.0 && b.shapes[1].a.y == 200.0 && stale(mut b, mut px) == 0u64
+        // With the keys, and for a group, which stays as it is inside.
+        b.key(0x1Bu64, false, false)
+        b.shapes[0].group = 90u32
+        b.shapes[1].group = 90u32
+        b.key(0x41u64, true, false)
+        assert parts(b).len() == 2u64
+        b.key(0x27u64, true, true)
+        assert near(b.shapes[1].z.x, 640.0) && near(b.shapes[0].a.x, 390.0) && b.shapes[2].z.x == 640.0
+        let edits = b.edits
+        line_up(mut b, 6u64)
+        assert b.edits == edits
+        // From the menu, which stays open for more.
+        b.context(at(400.0, 130.0))
+        click(mut b, center(button(b, ALIGN)))
+        assert b.sheet == .Align && b.sheet_free && button(b, SPREADS).x1 == 0.0 && stale(mut b, mut px) == 0u64
+        click(mut b, center(button(b, ALIGNS)))
+        assert b.sheet == .Align && near(b.shapes[0].a.x, 390.0) && near(b.shapes[2].a.x, 390.0) && stale(mut b, mut px) == 0u64
+        click(mut b, at(900.0, 600.0))
+        assert b.sheet == .Nothing && picked_count(b) == 4u64 && stale(mut b, mut px) == 0u64
+    }
+}
+
+test "any colour: swatches, codes, post-its, and saving" {
+    provide { std.tasks.PoolTasks } {
+        for size in [at(1000.0, 640.0), at(684.0, 400.0)] {
+            let b = fresh()
+            b.resize(size.x, size.y)
+            let px = Vec.filled<u32>((size.x * size.y).to_u64(), 0u32)
+            draw(mut b, .Rect, at(300.0, 100.0), at(420.0, 180.0))
+            click(mut b, center(button(b, DYES)))
+            assert b.sheet == .Dyes && b.typing() && stale(mut b, mut px) == 0u64
+            let a = sheet_area(b)
+            assert a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= size.x && a.y1 <= size.y
+            for id in [CELLS, CELLS + 30u64, CELLS + 71u64] {
+                b.moved(center(button(b, id)))
+                assert stale(mut b, mut px) == 0u64
+                click(mut b, center(button(b, id)))
+                assert b.sheet == .Dyes && b.shapes[0].style.color == swatch(id - CELLS) && stale(mut b, mut px) == 0u64
+            }
+            // Letters are part of a code here, not tools.
+            b.key(0x41u64, false, false)
+            write(mut b, "FF8")
+            assert b.sheet == .Dyes && b.tool == .Select && stale(mut b, mut px) == 0u64
+            write(mut b, "81x0")
+            assert b.shapes[0].style.color == CUSTOM + 0xFF8810u32 && stale(mut b, mut px) == 0u64
+            b.type_text([35u32, 48u32, 97u32, 70u32])
+            assert b.shapes[0].style.color == CUSTOM + 0x00AAFFu32
+            b.key(0x0Du64, false, false)
+            assert b.sheet == .Nothing && !b.typing() && is_active(b, DYES) && stale(mut b, mut px) == 0u64
+            // Offered again the next time.
+            press(mut b, DYES)
+            assert b.used == [CUSTOM + 0x00AAFFu32].to_vec() && button(b, USED).x1 > 0.0 && stale(mut b, mut px) == 0u64
+            b.key(0x1Bu64, false, false)
+            draw(mut b, .Note, at(500.0, 100.0), at(600.0, 200.0))
+            press(mut b, DYES)
+            b.type_text([35u32, 51u32, 48u32, 50u32, 48u32, 54u32, 48u32])
+            b.key(0x1Bu64, false, false)
+            assert b.shapes[1].style.color == CUSTOM + 0x302060u32 && b.note_color == CUSTOM + 0x302060u32 && b.style.color == CUSTOM + 0x00AAFFu32
+            assert note_ink(b.note_color) != NOTE_INK && stale(mut b, mut px) == 0u64
+            b.key(0x1Bu64, false, false)
+            assert px[150u64 * size.x.to_u64() + 520u64] == 0xFF302060u32
+            let bytes = encode(b, Place {})
+            let .Some(back) = decode(bytes.view_of(), 1.0) else { assert false; return }
+            assert back.board.style == b.style && back.board.note_color == b.note_color && back.board.shapes[1].style == b.shapes[1].style
+            let again = encode(back.board, back.place)
+            assert again.len() == bytes.len()
+            for i in 0..bytes.len() { assert again.view_of()[i] == bytes.view_of()[i] }
+        }
+    }
+}
+
+test "square arrows and words on them come back from a file as they were" {
+    let b = fresh()
+    draw(mut b, .Rect, at(200.0, 200.0), at(300.0, 280.0))
+    draw(mut b, .Diamond, at(600.0, 400.0), at(700.0, 480.0))
+    square_tool(mut b)
+    drag(mut b, at(298.0, 240.0), at(602.0, 440.0))
+    drag(mut b, line_handles(b, b.shapes[2])[2], at(380.0, 330.0))
+    b.key(0x0Du64, false, false)
+    write(mut b, "then")
+    b.key(0x1Bu64, false, false)
+    let bytes = encode(b, Place {})
+    let .Some(back) = decode(bytes.view_of(), 1.0) else { assert false; return }
+    let s = b.shapes[2]
+    let t = back.board.shapes[2]
+    assert same(s, t) && s.path.len() == t.path.len() && s.letters.len() == t.letters.len()
+    // It is where the board would put it again, so nothing jumps when something is moved.
+    assert same_course(t, course(back.board, t))
+}
+
+test "bent and square lines never run back to their start, whatever their length" {
+    for square in [0u32, 1u32] {
+        for i in 0..400u64 {
+            let x = 200.0 + i.to_f32() * 0.713
+            let s = Shape { kind: .Line, seed: 5u32 + i.to_u32(), style: Style { square }, a: at(423.2, 475.0), z: at(x, 235.6), bow: if square == 0u32 { 0.4 } else { 0.0 } }
+            if square == 1u32 {
+                s.pts = [s.a, at(x, 475.0), s.z].to_vec()
+                s.press = [0.5f32, 0.5f32, 0.5f32].to_vec()
+            }
+            build(mut s, Map.new<u32, Glyph>())
+            let last = s.path[s.path.len() - 1u64]
+            assert apart(Pt { x: last.x, y: last.y }, s.z) < 0.5
+            for j in 1..s.path.len() { assert apart(Pt { x: s.path[j].x, y: s.path[j].y }, Pt { x: s.path[j - 1u64].x, y: s.path[j - 1u64].y }) < 40.0 }
+        }
+    }
+}

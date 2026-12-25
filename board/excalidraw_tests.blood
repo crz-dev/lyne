@@ -8,8 +8,8 @@ test "an Excalidraw drawing becomes a lyne board" {
     assert is_excalidraw(bytes)
     assert excalidraw_letters(bytes).len() == 11u64
     assert b.add_excalidraw(bytes)
-    // The elbow arrow becomes ink and an arrow; the label joins its box; the deleted one is left out.
-    assert b.shapes.len() == 10u64
+    // The elbow arrow stays one; the label joins its box; the deleted one is left out.
+    assert b.shapes.len() == 9u64
     let r = b.shapes[0]
     assert r.kind == .Rect && r.a.x == 100.0 && r.z.y == 200.0 && r.text.len() == 6u64
     // A plain outline takes the colour of what it is filled with.
@@ -20,17 +20,15 @@ test "an Excalidraw drawing becomes a lyne board" {
     assert d.style == Style { color: 5, fill: 1, size: 0, line: 0 } && d.group == e.group && d.group != 0u32
     let a = b.shapes[3]
     assert a.kind == .Arrow && a.from.id == r.id && a.to.id == e.id && a.a.x > 300.0 && a.z.x < 505.0
-    let ink = b.shapes[4]
-    let head = b.shapes[5]
-    assert ink.kind == .Pen && head.kind == .Arrow && ink.group == head.group && head.z.x == 300.0 && head.z.y == 500.0
-    assert apart(ink.pts[ink.pts.len() - 1u64], head.a) < 0.01
-    assert b.shapes[6].kind == .Line && b.shapes[6].style.color == 6u32
-    assert b.shapes[7].kind == .Pen && near(b.shapes[7].press[2], 0.7) && b.shapes[7].pts.len() == 4u64
-    assert b.shapes[8].kind == .Text && b.shapes[8].style.color == 7u32 && b.shapes[8].a.x == 700.0
-    assert b.shapes[9].kind == .Image && b.photo_file(0u64).len() == 13u64
+    let elbowed = b.shapes[4]
+    assert elbowed.kind == .Arrow && is_square(elbowed) && elbowed.pts.len() == 4u64 && elbowed.a.x == 100.0 && elbowed.z.x == 300.0 && elbowed.z.y == 500.0
+    assert b.shapes[5].kind == .Line && b.shapes[5].style.color == 6u32
+    assert b.shapes[6].kind == .Pen && near(b.shapes[6].press[2], 0.7) && b.shapes[6].pts.len() == 4u64
+    assert b.shapes[7].kind == .Text && b.shapes[7].style.color == 7u32 && b.shapes[7].a.x == 700.0
+    assert b.shapes[8].kind == .Image && b.photo_file(0u64).len() == 13u64
     // It saves and opens like any other board.
     let .Some(back) = decode(encode(b, Place {}).view_of(), 1.0) else { assert false; return }
-    assert back.board.shapes.len() == 10u64 && back.board.photo_file(0u64).len() == 13u64
+    assert back.board.shapes.len() == 9u64 && back.board.photo_file(0u64).len() == 13u64
 }
 
 test "damaged Excalidraw files do no harm" {
@@ -57,11 +55,17 @@ test "colours find their nearest" {
 test "words on a line and in a corner end up where Excalidraw shows them" {
     let b = fresh()
     // The first label's saved place is far away, as happens in real files.
-    assert b.add_excalidraw(std.bytes.of_str("{\"type\":\"excalidraw\",\"elements\":[{\"id\":\"a\",\"type\":\"arrow\",\"x\":100,\"y\":100,\"points\":[[0,0],[200,0]]},{\"id\":\"t\",\"type\":\"text\",\"x\":-900,\"y\":-900,\"width\":40,\"height\":25,\"text\":\"yes\",\"containerId\":\"a\"},{\"id\":\"r\",\"type\":\"rectangle\",\"x\":0,\"y\":300,\"width\":400,\"height\":300},{\"id\":\"u\",\"type\":\"text\",\"x\":5,\"y\":305,\"width\":40,\"height\":25,\"text\":\"top\",\"containerId\":\"r\",\"verticalAlign\":\"top\",\"textAlign\":\"left\"}]}"))
-    assert b.shapes.len() == 4u64
-    let t = b.shapes[1]
-    assert near((t.a.x + t.z.x) * 0.5, 200.0) && t.z.y < 100.0 && t.z.y > 85.0
-    let r = b.shapes[2]
-    let u = b.shapes[3]
+    assert b.add_excalidraw(std.bytes.of_str("{\"type\":\"excalidraw\",\"elements\":[{\"id\":\"a\",\"type\":\"arrow\",\"x\":100,\"y\":100,\"points\":[[0,0],[70,0],[70,60],[200,60]]},{\"id\":\"s\",\"type\":\"arrow\",\"x\":600,\"y\":100,\"points\":[[0,0],[200,0]]},{\"id\":\"w\",\"type\":\"text\",\"x\":0,\"y\":0,\"width\":40,\"height\":25,\"text\":\"on it\",\"containerId\":\"s\"},{\"id\":\"t\",\"type\":\"text\",\"x\":-900,\"y\":-900,\"width\":40,\"height\":25,\"text\":\"yes\",\"containerId\":\"a\"},{\"id\":\"r\",\"type\":\"rectangle\",\"x\":0,\"y\":300,\"width\":400,\"height\":300},{\"id\":\"u\",\"type\":\"text\",\"x\":5,\"y\":305,\"width\":40,\"height\":25,\"text\":\"top\",\"containerId\":\"r\",\"verticalAlign\":\"top\",\"textAlign\":\"left\"}]}"))
+    // One with many corners became ink and an arrow, with its words beside it. A plain one takes them.
+    assert b.shapes.len() == 6u64
+    let ink = b.shapes[0]
+    let head = b.shapes[1]
+    assert ink.kind == .Pen && head.kind == .Arrow && ink.group == head.group && head.z.x == 300.0 && head.z.y == 160.0
+    assert apart(ink.pts[ink.pts.len() - 1u64], head.a) < 0.01
+    assert b.shapes[2].kind == .Arrow && b.shapes[2].text.len() == 5u64 && b.shapes[2].letters.len() == 6u64
+    let t = b.shapes[3]
+    assert t.kind == .Text && t.a.x > 170.0 && t.a.x < 185.0 && near((t.a.y + t.z.y) * 0.5, 130.0)
+    let r = b.shapes[4]
+    let u = b.shapes[5]
     assert r.text.len() == 0u64 && u.kind == .Text && u.a.x < 10.0 && u.a.y < 320.0 && u.group == r.group && u.group != 0u32
 }

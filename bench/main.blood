@@ -72,11 +72,49 @@ priv fn stroke(count: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.
     std.sys.Stdio.write_out("pen movement over ${count} shapes: median ${times[1500] / 1000u64} us, 99% under ${times[2970] / 1000u64} us, slowest ${times[2999] / 1000u64} us\n")?
 }
 
+/// Moves a box that `count` square arrows start from, each going to a box of its own.
+priv fn hub(count: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let b = board.Board.new(1.0)
+    b.resize(3440.0, 1440.0)
+    b.style = board.Style { square: 1, ..b.style }
+    for i in 0..=count {
+        let x = if i == count { 1700.0f32 } else { 100.0 + (i % 25u64).to_f32() * 130.0 }
+        let y = if i == count { 700.0f32 } else { 120.0 + (i / 25u64).to_f32() * 300.0 }
+        b.key(0x52u64, false, false)
+        b.down(board.Pt { x, y }, false)
+        b.moved(board.Pt { x: x + 60.0, y: y + 40.0 })
+        b.up()
+    }
+    for i in 0..count {
+        b.key(0x41u64, false, false)
+        b.down(board.Pt { x: 1730.0, y: 701.0 }, false)
+        b.moved(board.Pt { x: 130.0 + (i % 25u64).to_f32() * 130.0, y: 121.0 + (i / 25u64).to_f32() * 300.0 })
+        b.up()
+    }
+    b.key(0x1Bu64, false, false)
+    let px = Vec.filled<u32>(3440u64 * 1440u64, 0u32)
+    let _ = b.paint(mut px)
+    b.down(board.Pt { x: 1701.0, y: 720.0 }, false)
+    let times: Vec<u64> = []
+    for i in 0..300u64 {
+        let a = i.to_f32() * 0.05
+        let t = std.perf.now_ns()
+        b.moved(board.Pt { x: 1701.0 + std.f32.cos(a) * 300.0, y: 720.0 + std.f32.sin(a) * 300.0 })
+        let half = std.perf.now_ns() - t
+        let _ = b.paint(mut px)
+        times.push(std.perf.now_ns() - t)
+        if i == 299u64 { std.sys.Stdio.write_out("finding ${count} ways: ${half / 1000u64} us\n")? }
+    }
+    times.sort()
+    std.sys.Stdio.write_out("moving a box with ${count} square arrows: median ${times[150] / 1000u64} us, slowest ${times[299] / 1000u64} us\n")?
+}
+
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let w = 3440u64
     let h = 1440u64
     provide { std.tasks.PoolTasks } {
         for n in [0u64, 1000u64] { stroke(n)? }
+        for n in [10u64, 100u64] { hub(n)? }
         for n in [0u64, 100u64, 1000u64, 10000u64] {
             time("${n} shapes, whole screen", w, h, ink.Block { x0: 0, y0: 0, x1: w, y1: h }, boxes(n, w.to_f32(), h.to_f32()))?
         }

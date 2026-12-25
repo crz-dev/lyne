@@ -1,0 +1,80 @@
+/// Lines up what is picked, or spaces it evenly. A group counts as one thing, and arrows that
+/// stick to shapes just follow them.
+namespace board
+
+/// The shapes that move together, and the box around them.
+priv struct Part { box: Area, at: Vec<u64> }
+
+priv fn parts(b: Board) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let groups: Vec<u32> = []
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        if !s.on || s.from.id != 0u32 || s.to.id != 0u32 { continue }
+        let a = upright_box(s)
+        let known = out.len()
+        if s.group != 0u32 { for j in 0..groups.len() { if groups[j] == s.group { known = j } } }
+        if known < out.len() {
+            let o = out[known].box
+            out[known].box = Area { x0: low(o.x0, a.x0), y0: low(o.y0, a.y0), x1: high(o.x1, a.x1), y1: high(o.y1, a.y1) }
+            out[known].at.push(i)
+            continue
+        }
+        out.push(Part { box: a, at: [i].to_vec() })
+        groups.push(s.group)
+    }
+    out
+}
+
+/// `how` is 0 to 2 for left, centre and right, 3 to 5 for top, middle and bottom, and 6 and 7 for
+/// the same distances across and down.
+priv fn line_up(mut b: Board, how: u64) {
+    if is_held(b) || b.drag != .None { return }
+    let all = parts(b)
+    if all.len() < (if how >= 6u64 { 3u64 } else { 2u64 }) { return }
+    stop_crop(mut b)
+    // Work across; down is the same on its side.
+    let down = how == 7u64 || (how >= 3u64 && how < 6u64)
+    if down { for i in 0..all.len() { all[i].box = flipped(all[i].box) } }
+    let by = Vec.filled<f32>(all.len(), 0.0)
+    if how >= 6u64 {
+        let order: Vec<u64> = []
+        let sum: f32 = 0.0
+        for i in 0..all.len() {
+            let at = order.len()
+            while at > 0u64 && middle(all[order[at - 1u64]].box).x > middle(all[i].box).x { at -= 1u64 }
+            let _ = try order.insert(at, i)
+            sum += all[i].box.x1 - all[i].box.x0
+        }
+        let n = order.len()
+        let from = all[order[0]].box.x0
+        let gap = (all[order[n - 1u64]].box.x1 - from - sum) / (n - 1u64).to_f32()
+        let x = from
+        for i in 0..n {
+            let o = all[order[i]].box
+            // The outer two stay exactly where they are.
+            if i > 0u64 && i + 1u64 < n { by[order[i]] = x - o.x0 }
+            x += o.x1 - o.x0 + gap
+        }
+    } else {
+        let whole = all[0].box
+        for i in 1..all.len() { whole = Area { x0: low(whole.x0, all[i].box.x0), x1: high(whole.x1, all[i].box.x1), ..whole } }
+        for i in 0..all.len() {
+            let o = all[i].box
+            by[i] = match how % 3u64 { 0 => whole.x0 - o.x0, 1 => (whole.x0 + whole.x1 - o.x0 - o.x1) * 0.5, _ => whole.x1 - o.x1 }
+        }
+    }
+    hold(mut b)
+    touch_picked(mut b)
+    for i in 0..all.len() {
+        if by[i].abs() < 0.001 { continue }
+        for j in 0..all[i].at.len() {
+            let at = all[i].at[j]
+            touch_at(mut b, at)
+            slide(mut b.shapes[at], if down { 0.0 } else { by[i] }, if down { by[i] } else { 0.0 })
+            touch_at(mut b, at)
+        }
+    }
+    follow(mut b)
+    settle_changes(mut b)
+}

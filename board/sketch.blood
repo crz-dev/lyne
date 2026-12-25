@@ -56,7 +56,8 @@ priv fn trace(mut out: Vec<Node>, line: Vec<Pt>, hand: Hand) {
     let was_up = true
     for i in 0..=count {
         let s = i.to_f32() * step
-        if s - lap > total && lap == 0.0 {
+        // An open line may seem a hair too long from rounding, but never starts over.
+        if over > 0.0 && s - lap > total && lap == 0.0 {
             // Past the end of a closed line: carry on from its start.
             lap = total
             j = 1u64
@@ -434,11 +435,13 @@ priv fn letter(mut s: Shape, glyphs: Map<u32, Glyph>) {
 priv fn letter_at(mut s: Shape, glyphs: Map<u32, Glyph>) -> bool {
     s.letters.clear()
     let cut = false
-    let label = s.kind.closed()
+    let along = s.kind.straight()
+    let label = s.kind.closed() || along
     let n = s.text.len()
     if (label && n == 0u64) || (!label && s.kind != .Text) { return true }
-    let box = page(s.kind, s.a, s.z)
-    let most: f32 = if label { high(box.x1 - box.x0, s.fit) } else { 1.0e9 }
+    // Words on a line sit around its middle.
+    let box = if along { around(halfway_of(s), 0.0) } else { page(s.kind, s.a, s.z) }
+    let most: f32 = if along { high(apart(s.a, s.z) * 0.6, 160.0) } else if label { high(box.x1 - box.x0, s.fit) } else { 1.0e9 }
     // First decide where each line starts.
     let starts: Vec<u64> = [0u64]
     let widths: Vec<f32> = []
@@ -531,14 +534,22 @@ priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
         let len = apart(s.a, s.z)
         let c = elbow(s.a, s.z, s.bow)
         let line: Vec<Pt> = [s.a]
-        if s.bow == 0.0 { line.push(s.z) } else { bend(mut line, s.a, c, s.z, limit((len * s.bow.abs()).sqrt() * 4.0, 8.0, 80.0).to_u64()) }
+        let turns = if is_square(s) { s.pts.len() } else { 0u64 }
+        if turns > 1u64 {
+            line = softened(s.pts, 11.0)
+            len = 0.0
+            for i in 1..turns { len += apart(s.pts[i - 1u64], s.pts[i]) }
+        } else if s.bow == 0.0 || is_square(s) { line.push(s.z) } else { bend(mut line, s.a, c, s.z, limit((len * s.bow.abs()).sqrt() * 4.0, 8.0, 80.0).to_u64()) }
         let wobble: f32 = if clean { 0.0 } else { limit(len * 0.006, 0.3, 1.5) }
         trace(mut s.path, line, Hand { seed, r, wobble, dashed, pinned: true, tail: s.kind == .Line })
+        letter(mut s, glyphs)
+        if s.text.len() > 0u64 { opened(mut s.path, label_box(s)) }
         if s.kind == .Arrow && len > 1.0 {
             // Aim the head along the last stretch of the line, not just its very end.
-            let size = low(11.0 + r * 4.2, len * 0.45)
+            let last = if turns > 1u64 { apart(s.pts[turns - 2u64], s.z) } else { len }
+            let size = low(11.0 + r * 4.2, last * (if turns > 2u64 { 0.8 } else { 0.45 }))
             let back = low(size * 1.1 / len, 0.5)
-            let p = between(between(s.a, c, 1.0 - back), between(c, s.z, 1.0 - back), 1.0 - back)
+            let p = if turns > 1u64 { s.pts[turns - 2u64] } else { between(between(s.a, c, 1.0 - back), between(c, s.z, 1.0 - back), 1.0 - back) }
             let d = high(apart(p, s.z), 0.001)
             let ux = (p.x - s.z.x) / d
             let uy = (p.y - s.z.y) / d

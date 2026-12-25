@@ -102,7 +102,7 @@ test "nonsense with a valid checksum is refused without crashing" {
 /// Before version 5, characters had no number of coats, and shapes no flags.
 /// Files of version 3 end without the number of photos; version 2 also lacks each shape's turn.
 test "boards from before turning and before photos still open" {
-    for version in 2..5u32 { old_file(version) }
+    for version in 2..6u32 { old_file(version) }
 }
 
 priv fn old_file(version: u32) {
@@ -115,8 +115,8 @@ priv fn old_file(version: u32) {
     // Two characters of four corners: number, width, counts of points, ends and coats, then those.
     let coats = 18u64
     let old = std.bytes.Bytes.new()
-    for i in 0..(if version == 4u32 { words } else { words - 1u64 }) {
-        if i == turn || i == flags || i == coats + 1u64 || i == coats + 15u64 { continue }
+    for i in 0..(if version >= 4u32 { words } else { words - 1u64 }) {
+        if i == turn || (version < 5u32 && (i == flags || i == coats + 1u64 || i == coats + 15u64)) { continue }
         old.push_u32_le(if i == 1u64 { version } else { std.bytes.load_u32_le(now.view_of(), i * 4u64) })
     }
     let sum = checksum(old.view_of(), old.len())

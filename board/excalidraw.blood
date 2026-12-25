@@ -168,6 +168,8 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
     let beside: Vec<Beside> = []
     let halves: Vec<Halfway> = []
     let lines = Map.new<str, u32>()
+    // Lines that are one shape here too, so words can go on them.
+    let single = Set.new<str>()
     loop {
         let next = try { all.next_elem()? } catch { _ => { return false } }
         let .Some(e) = next else { break }
@@ -208,6 +210,10 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
                 if !on.is_empty() {
                     let words = text_of(string(e, "originalText"))
                     if words.len() == 0u64 { words = text_of(string(e, "text")) }
+                    if single.contains(on) {
+                        labels.push(Label { on, text: words, font })
+                        continue
+                    }
                     if find(b, number_of(ids, on)) is .Some(i) && b.shapes[i].kind.closed() {
                         // lyne's labels sit in the middle. Words in a corner stay loose, in one
                         // group with their shape.
@@ -257,6 +263,7 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
             }
         }
         if e.bool_or("locked", false) ?? false { for i in first..b.shapes.len() { b.shapes[i].locked = true } }
+        if b.shapes.len() == first + 1u64 && b.shapes[first].kind.straight() { let _ = single.insert(id.clone()) }
         if b.shapes.len() > first && !id.is_empty() { ids.insert(id, b.shapes[b.shapes.len() - 1u64].id) }
     }
     for i in 0..labels.len() {
@@ -282,6 +289,11 @@ pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
         let at = ties[i].shape
         b.shapes[at].from = tied(b, number_of(ids, ties[i].start), b.shapes[at].a)
         b.shapes[at].to = tied(b, number_of(ids, ties[i].end), b.shapes[at].z)
+    }
+    for i in 0..b.shapes.len() {
+        if !is_square(b.shapes[i]) { continue }
+        lay(mut b, i)
+        build(mut b.shapes[i], b.glyphs)
     }
     follow(mut b)
     b.edits += 1u64
@@ -342,6 +354,12 @@ priv fn add_line_in(mut b: Board, e: std.json.Cursor, style: Style, group: u32, 
     let a = pts[0]
     let z = pts[n - 1u64]
     let len = apart(a, z)
+    if len >= 0.5 && (e.bool_or("elbowed", false) ?? false) {
+        add_built(mut b, Shape { kind, style: Style { square: 1, ..plain }, group, a, z })
+        tie.shape = b.shapes.len() - 1u64
+        if kind == .Arrow { ties.push(tie) }
+        return
+    }
     let bow: f32 = 0.0
     if n == 3u64 && len > 1.0 {
         let mid = between(a, z, 0.5)

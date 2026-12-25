@@ -115,6 +115,9 @@ pub struct Board {
     priv sheet: Sheet = .Nothing
     priv sheet_free: bool = false
     priv sheet_at: Pt = Pt {}
+    /// With the colours open: those that were on the board already, and what was typed of a code.
+    priv used: Vec<u32> = []
+    priv hex: Vec<u32> = []
     /// The shape last picked from the shapes.
     priv extra: Kind = .Rect
     /// Shape an arrow would stick to if let go now.
@@ -178,8 +181,9 @@ pub fn Board.touch_all(mut b: Board) {
     if b.w > 0.0 && b.h > 0.0 { b.dirty.push(Area { x0: 0.0, y0: 0.0, x1: b.w, y1: b.h }) }
 }
 
-/// The screen area `s` covers, with room for soft edges, and for handles while it is picked.
-priv fn cover(b: Board, s: Shape) -> Area { grown(screen_area(b, s.bounds), if s.on { 14.0 * b.k } else { 3.0 }) }
+/// The screen area `s` covers, with room for soft edges, for handles while it is picked, and for
+/// the caret while it is written on.
+priv fn cover(b: Board, s: Shape) -> Area { grown(screen_area(b, s.bounds), if s.on { 14.0 * b.k } else if s.id == b.editing && s.id != 0u32 { s.font * 1.2 * scale(b) + 3.0 } else { 3.0 }) }
 
 priv fn touch_at(mut b: Board, i: u64) {
     let area = cover(b, b.shapes[i])
@@ -352,6 +356,7 @@ priv fn begin(mut b: Board, kind: Kind, at: Pt) {
         b.live.font = font_for(b.style.size) * 0.85
     }
     if !kind.closed() { b.live.style.fill = 0u32 }
+    if !kind.straight() { b.live.style.square = 0u32 }
     if kind.inked() {
         b.live.style.line = 0u32
         ink_down(mut b, at)
@@ -398,7 +403,10 @@ priv fn extend(mut b: Board, at: Pt) {
     touch(mut b, was)
     if b.live.kind.straight() {
         b.live.z = if b.shift { squared(b.from, at) } else { at }
-        if b.live.kind == .Arrow { aim(mut b, at) }
+        if b.live.kind == .Arrow { aim(mut b, at) } else {
+            let c = course(b, b.live)
+            put_course(mut b.live, c)
+        }
     } else {
         let z = at
         if b.shift {
@@ -511,9 +519,8 @@ priv fn aim(mut b: Board, at: Pt) {
         touch_target(mut b)
     }
     b.live.a = b.from
-    let ends = settled(b, b.live)
-    b.live.a = ends.0
-    b.live.z = ends.1
+    let c = course(b, b.live)
+    put_course(mut b.live, c)
 }
 
 priv fn touch_target(mut b: Board) {
@@ -523,15 +530,19 @@ priv fn touch_target(mut b: Board) {
     }
 }
 
+/// Whether shape `id` is being changed.
+priv fn stirred(b: Board, id: u32) -> bool { id != 0u32 && (id == b.editing || is_picked(b, id)) }
+
 /// Moves arrows along with the shapes they stick to.
 priv fn follow(mut b: Board) {
     for i in 0..b.shapes.len() {
         if b.shapes[i].kind != .Arrow || (b.shapes[i].from.id == 0u32 && b.shapes[i].to.id == 0u32) { continue }
-        let ends = settled(b, b.shapes[i])
-        if ends.0.x == b.shapes[i].a.x && ends.0.y == b.shapes[i].a.y && ends.1.x == b.shapes[i].z.x && ends.1.y == b.shapes[i].z.y { continue }
+        // Finding a square way takes longer, so only do it for what may have changed.
+        if is_square(b.shapes[i]) && !b.shapes[i].on && !stirred(b, b.shapes[i].from.id) && !stirred(b, b.shapes[i].to.id) { continue }
+        let c = course(b, b.shapes[i])
+        if same_course(b.shapes[i], c) { continue }
         touch_at(mut b, i)
-        b.shapes[i].a = ends.0
-        b.shapes[i].z = ends.1
+        put_course(mut b.shapes[i], c)
         build(mut b.shapes[i], b.glyphs)
         touch_at(mut b, i)
     }
@@ -631,7 +642,7 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
     let i = hit(b, p)
     let open = b.sheet
     // Outside a list, a click only puts it away. Shapes and styles are for drawing with right after.
-    if open == .Keys || (i == 0u64 && (open == .Main || open == .Tools || open == .Actions)) { close_sheet(mut b); return }
+    if open == .Keys || (i == 0u64 && (open == .Main || open == .Tools || open == .Actions || open == .Align)) { close_sheet(mut b); return }
     if i != 0u64 && !grab { press(mut b, i); return }
     close_sheet(mut b)
     let at = b.to_board(p)
@@ -945,6 +956,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         return
     }
     if b.drag != .None { return }
+    if b.sheet == .Dyes && dye_key(mut b, code, ctrl) { return }
     // Any other key puts away what is open, and the keys that open something also close it. The
     // keys held along with others (Shift, Ctrl and Alt) do nothing by themselves.
     if b.sheet != .Nothing && !(code >= 0x10u64 && code <= 0x12u64) {
@@ -978,6 +990,10 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
             0x44 => duplicate(mut b)
             0x47 => if shift { ungroup(mut b) } else { make_group(mut b) }
             0x4C => toggle_lock(mut b)
+            0x25 => if shift { line_up(mut b, 0u64) }
+            0x27 => if shift { line_up(mut b, 2u64) }
+            0x26 => if shift { line_up(mut b, 3u64) }
+            0x28 => if shift { line_up(mut b, 5u64) }
             0xDB => restack(mut b, false)
             0xDD => restack(mut b, true)
             _ => {}
