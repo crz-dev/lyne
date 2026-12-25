@@ -1,0 +1,518 @@
+/// Showing a board instead of working on it: its frames one by one like slides, or the drawing made
+/// anew from the first line to the last. And drawing on a sheet of glass over the screen. The bars
+/// and most keys make way for each of these.
+namespace board
+
+@derive(Copy, Eq)
+priv enum Mode { Board, Show, Replay, Glass }
+
+priv struct Stage {
+    mode: Mode = .Board
+    /// The view and tool to go back to. On glass, the tool to go back to after typing.
+    cam: Pt = Pt {}
+    zoom: f32 = 1.0
+    tool: Tool = .Select
+    /// Which slide is shown, the part of the board that was shown before and the one it moves to,
+    /// and how much of that way is done.
+    at: u64 = 0
+    from: Area = Area {}
+    to: Area = Area {}
+    way: f32 = 1.0
+    /// Whether the keys are still explained.
+    hint: bool = false
+    /// How many steps could be undone when it began.
+    steps: u64 = 0
+    /// When each shape of the replay is drawn, how long all of it takes, and how far it is, in
+    /// milliseconds.
+    parts: Vec<Span> = []
+    whole: f32 = 0.0
+    now: f32 = 0.0
+    /// Whether only what is in `to` counts, because a frame was picked.
+    framed: bool = false
+    /// How much of the video has been written, from 0 to 1. Below 0 while none is being made.
+    film: f32 = -1.0
+}
+
+/// From when to when a shape is drawn. One that isn't part of the replay never is.
+@derive(Copy)
+priv struct Span { from: f32 = 1.0e9, till: f32 = 1.0e9 }
+
+/// Whether the view stays where it is, whatever the wheel and the keys say.
+priv fn is_still(b: Board) -> bool { b.stage.mode != .Board }
+
+/// The view to come back to, which is the one to save.
+priv fn resting_view(b: Board) -> (Pt, f32) { if b.stage.mode == .Show || b.stage.mode == .Replay { (b.stage.cam, b.stage.zoom) } else { (b.cam, b.zoom) } }
+
+priv fn resting_tool(b: Board) -> Tool { if b.stage.mode == .Show { b.stage.tool } else { b.tool } }
+
+/// Whether frames are being presented, which wants the whole screen.
+pub fn Board.presenting(b: Board) -> bool { b.stage.mode == .Show }
+
+priv fn enter(mut b: Board, mode: Mode) {
+    ask(mut b, .Nothing)
+    unpick(mut b)
+    b.stage = Stage { mode, cam: b.cam, zoom: b.zoom, tool: b.tool, steps: b.past.len() }
+    b.glide_zoom = 0.0
+    b.glide = Pt {}
+    b.hover = 0u64
+    b.touch_all()
+}
+
+/// Goes back to working on the board.
+pub fn Board.leave_stage(mut b: Board) {
+    if b.stage.mode != .Show && b.stage.mode != .Replay { return }
+    if b.drag != .None { cancel(mut b) }
+    b.trail.clear()
+    b.cam = b.stage.cam
+    b.zoom = b.stage.zoom
+    b.tool = b.stage.tool
+    b.stage = Stage {}
+    b.hover = 0u64
+    b.shown.clear()
+    b.touch_all()
+}
+
+/// Fits `part` of the board into `w` by `h` pixels, with `edge` units free on each side and `foot`
+/// more at the bottom.
+priv fn look_at(mut b: Board, part: Area, edge: f32, foot: f32) {
+    let k = b.k
+    b.zoom = limit(low((b.w / k - edge * 2.0) / high(part.x1 - part.x0, 1.0), (b.h / k - edge * 2.0 - foot) / high(part.y1 - part.y0, 1.0)), 0.01, 40.0)
+    let m = middle(part)
+    b.cam = Pt { x: m.x - b.w * 0.5 / scale(b), y: m.y - (b.h - foot * k) * 0.5 / scale(b) }
+}
+
+/// Covers everything around `part` of the board.
+priv fn add_mask(b: Board, part: Area, ink: u32, mut scene: ink.Scene) {
+    let a = screen_area(b, part)
+    let far = Area { x0: -9.0, y0: -9.0, x1: b.w + 9.0, y1: b.h + 9.0 }
+    for p in [Area { x1: a.x0, ..far }, Area { x0: a.x1, ..far }, Area { y1: a.y0, ..far }, Area { y0: a.y1, ..far }] {
+        if p.x1 > p.x0 && p.y1 > p.y0 { scene.panels.push(ink.Panel { x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, radius: 0.0, ink }) }
+    }
+}
+
+// ---- Slides ----
+
+priv fn everything(b: Board) -> Area {
+    let all = Area {}
+    for i in 0..b.shapes.len() { all = joined(all, b.shapes[i].bounds) }
+    all
+}
+
+/// The parts of the board to show one after the other: its frames, or all of it when it has none.
+priv fn slides(b: Board) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let order = frames_in_order(b)
+    for i in 0..order.len() { out.push(box_of(b.shapes[order[i]])) }
+    if out.len() == 0u64 && b.shapes.len() > 0u64 { out.push(grown(everything(b), 24.0)) }
+    out
+}
+
+/// Starts showing the frames, from the one that is picked or else the first.
+priv fn start_show(mut b: Board) {
+    let first = 0u64
+    let order = frames_in_order(b)
+    for i in 0..order.len() { if b.shapes[order[i]].on { first = i } }
+    enter(mut b, .Show)
+    let all = slides(b)
+    if all.len() == 0u64 { b.stage = Stage {}; return }
+    b.stage.at = first
+    b.stage.from = all[first]
+    b.stage.to = all[first]
+    b.stage.hint = true
+    b.tool = .Laser
+    place_slide(mut b)
+}
+
+/// The part of the board on screen now, on the way from one slide to the next.
+priv fn slide_now(b: Board) -> Area {
+    let t = b.stage.way
+    let u = t * t * (3.0 - 2.0 * t)
+    let (p, q) = (b.stage.from, b.stage.to)
+    Area { x0: p.x0 + (q.x0 - p.x0) * u, y0: p.y0 + (q.y0 - p.y0) * u, x1: p.x1 + (q.x1 - p.x1) * u, y1: p.y1 + (q.y1 - p.y1) * u }
+}
+
+priv fn place_slide(mut b: Board) {
+    let part = slide_now(b)
+    look_at(mut b, part, 0.0, 0.0)
+    b.touch_all()
+}
+
+priv fn show_slide(mut b: Board, n: u64) {
+    let all = slides(b)
+    if b.drag != .None || n >= all.len() || (n == b.stage.at && !b.stage.hint) { return }
+    b.trail.clear()
+    b.stage.hint = false
+    b.stage.from = slide_now(b)
+    b.stage.to = all[n]
+    b.stage.at = n
+    b.stage.way = 0.0
+    b.touch_all()
+}
+
+priv fn turn_slide(mut b: Board, on: bool) {
+    let n = b.stage.at
+    if on { show_slide(mut b, n + 1u64) } else if n > 0u64 { show_slide(mut b, n - 1u64) }
+}
+
+priv fn show_down(mut b: Board, p: Pt, grab: bool) {
+    if grab || b.drag != .None || b.stage.way < 1.0 { return }
+    b.mouse = p
+    let at = b.to_board(p)
+    b.from = at
+    b.last = at
+    b.strayed = false
+    // A click turns to the next one, and a drag points at something.
+    if b.tool == .Laser { b.drag = .Tap } else { start(mut b, p, at) }
+}
+
+priv fn show_key(mut b: Board, code: u64, ctrl: bool) {
+    if code == 0x1Bu64 && b.drag != .None { cancel(mut b); return }
+    if b.drag != .None { return }
+    if ctrl {
+        // Only what was drawn since it began.
+        if code == 0x5Au64 && b.past.len() > b.stage.steps { b.undo() }
+        return
+    }
+    match code {
+        0x1B => b.leave_stage()
+        0x74 => b.leave_stage()
+        0x27 => turn_slide(mut b, true)
+        0x28 => turn_slide(mut b, true)
+        0x22 => turn_slide(mut b, true)
+        0x20 => turn_slide(mut b, true)
+        0x0D => turn_slide(mut b, true)
+        0x25 => turn_slide(mut b, false)
+        0x26 => turn_slide(mut b, false)
+        0x21 => turn_slide(mut b, false)
+        0x08 => turn_slide(mut b, false)
+        0x24 => show_slide(mut b, 0u64)
+        0x23 => {
+            let last = slides(b).len() - 1u64
+            show_slide(mut b, last)
+        }
+        0x50 => b.tool = if b.tool == .Laser { Tool.Draw { kind: Kind.Pen } } else { .Laser }
+        0x4D => b.tool = Tool.Draw { kind: Kind.Marker }
+        0x4B => b.tool = .Laser
+        _ => {}
+    }
+}
+
+priv const SHOW_KEYS: [(str, str); 4] = [("Space", "next"), ("Backspace", "back"), ("P", "draw"), ("Esc", "end")]
+
+/// What surrounds a slide: nothing of the board, a line that tells how far along it is, and at first
+/// the keys.
+priv fn add_show(b: Board, a: Area, mut scene: ink.Scene) {
+    let k = b.k
+    let t = theme(b)
+    add_mask(b, slide_now(b), if b.light { 0xFFE7E7E5u32 } else { 0xFF000000u32 }, mut scene)
+    let n = slides(b).len()
+    if n > 1u64 {
+        let part = b.stage.at.to_f32() + 1.0
+        if b.stage.way < 1.0 { part = high(part, 1.0) }
+        scene.panels.push(ink.Panel { x0: -9.0, y0: b.h - 3.0 * k, x1: b.w * part / n.to_f32(), y1: b.h + 9.0, radius: 0.0, alpha: 0.8, ink: t.accent })
+    }
+    if !b.stage.hint { return }
+    let w: f32 = 32.0 + 22.0 * 3.0
+    for tip in SHOW_KEYS { w += caps_width(b, tip.0) + 8.0 + said(b, tip.1, 12.5) }
+    let x = ((b.w - w * k) * 0.5).floor()
+    let y = b.h - 62.0 * k
+    add_bar(b, Area { x0: x, y0: y, x1: x + w * k, y1: y + 40.0 * k }, t, mut scene.panels)
+    x += 16.0 * k
+    for tip in SHOW_KEYS {
+        x = add_caps(b, tip.0, x, y + 24.5 * k, t, a, mut scene) + 3.0 * k
+        say(b, tip.1, Pt { x, y: y + 24.5 * k }, 12.5, t.dim, a, true, mut scene)
+        x += (said(b, tip.1, 12.5) + 22.0) * k
+    }
+}
+
+// ---- Drawing it anew ----
+
+/// The longest a replay takes. One that would take longer goes faster.
+priv const MOST_REPLAY: f32 = 20000.0
+
+priv fn length_of(path: Vec<Node>) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..path.len() { if !path[i].lift { sum += apart(Pt { x: path[i].x, y: path[i].y }, Pt { x: path[i - 1u64].x, y: path[i - 1u64].y }) } }
+    sum
+}
+
+/// About how long a hand takes for `s`, in milliseconds.
+priv fn time_for(s: Shape) -> f32 {
+    let words = low(s.text.len().to_f32() * 28.0, 1200.0)
+    match s.kind {
+        .Image => 350.0
+        .Frame => 350.0
+        .Text => 80.0 + words
+        .Note => 260.0 + words
+        _ => if s.kind.inked() { 80.0 + low(length_of(s.path) * 0.8, 1400.0) } else { 160.0 + low(length_of(s.path) * 0.45, 800.0) + words }
+    }
+}
+
+/// Starts the replay of what is picked, or of the whole board.
+priv fn start_replay(mut b: Board) {
+    stop_typing(mut b)
+    let some = picked_count(b) > 0u64
+    let only = framed(b)
+    let frames = picked_frames(b)
+    let all = Area {}
+    let order: Vec<u64> = []
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        if only is .Some(f) {
+            // A frame by itself: what can be seen in it.
+            let box = box_of(b.shapes[f])
+            if i == f || (s.kind == .Frame && !lies_in(b.shapes[f], s)) || s.bounds.x1 <= box.x0 || s.bounds.x0 >= box.x1 || s.bounds.y1 <= box.y0 || s.bounds.y0 >= box.y1 { continue }
+        } else if some && !s.on && !(frames.len() > 0u64 && taken_by(b, frames, i).is_some()) { continue }
+        all = joined(all, s.bounds)
+        // Their numbers go up in the order they were made.
+        order.push((s.id.to_u64() << 32u64) | i)
+    }
+    if only is .Some(f) { all = box_of(b.shapes[f]) }
+    if order.len() == 0u64 { return }
+    order.sort()
+    enter(mut b, .Replay)
+    b.stage.framed = only.is_some()
+    b.stage.to = if only.is_some() { all } else { grown(all, 8.0) }
+    b.stage.parts = Vec.filled<Span>(b.shapes.len(), Span {})
+    let now: f32 = 0.0
+    for n in 0..order.len() {
+        let i = order[n] & 0xFFFFFFFFu64
+        let took = time_for(b.shapes[i])
+        b.stage.parts[i] = Span { from: now, till: now + took }
+        now += took + 70.0
+    }
+    let faster = low(MOST_REPLAY / now, 1.0)
+    for i in 0..b.stage.parts.len() {
+        let p = b.stage.parts[i]
+        if p.from < 1.0e9 { b.stage.parts[i] = Span { from: p.from * faster, till: p.till * faster } }
+    }
+    b.stage.whole = now * faster
+    b.tool = .Select
+    place_replay(mut b)
+}
+
+priv fn place_replay(mut b: Board) {
+    let part = b.stage.to
+    look_at(mut b, part, 28.0, 56.0)
+    b.touch_all()
+}
+
+/// How much of shape `i` has been drawn, from 0 to 1.
+priv fn drawn_part(b: Board, i: u64) -> f32 {
+    if i >= b.stage.parts.len() { return 0.0 }
+    let p = b.stage.parts[i]
+    limit((b.stage.now - p.from) / high(p.till - p.from, 0.01), 0.0, 1.0)
+}
+
+/// Moves the replay to `now`, redrawing what changes.
+priv fn replay_to(mut b: Board, now: f32) {
+    let was = b.stage.now
+    let next = low(now, b.stage.whole)
+    for i in 0..b.stage.parts.len() {
+        let p = b.stage.parts[i]
+        if p.from <= high(was, next) && p.till >= low(was, next) && i < b.shapes.len() { touch_at(mut b, i) }
+    }
+    b.stage.now = next
+}
+
+/// Whether the replay moves on by itself.
+pub fn Board.playing(b: Board) -> bool { b.stage.mode == .Replay && b.stage.now < b.stage.whole && b.stage.film < 0.0 }
+
+/// Moves slides and a replay on by `ms` milliseconds.
+priv fn stage_step(mut b: Board, ms: f32) {
+    if b.stage.mode == .Show && b.stage.way < 1.0 {
+        b.stage.way = low(b.stage.way + ms / 420.0, 1.0)
+        place_slide(mut b)
+    }
+    if b.playing() {
+        let to = b.stage.now + limit(ms, 0.0, 100.0)
+        replay_to(mut b, to)
+    }
+}
+
+/// The first `part` of a line, by its length.
+priv fn cut(path: Vec<Node>, part: f32) -> Vec<Node> {
+    let left = length_of(path) * part
+    let out: Vec<Node> = []
+    for i in 0..path.len() {
+        let n = path[i]
+        if i > 0u64 && !n.lift {
+            let m = path[i - 1u64]
+            let step = apart(Pt { x: m.x, y: m.y }, Pt { x: n.x, y: n.y })
+            if step >= left {
+                let t = left / high(step, 0.001)
+                out.push(Node { x: m.x + (n.x - m.x) * t, y: m.y + (n.y - m.y) * t, r: m.r + (n.r - m.r) * t })
+                return out
+            }
+            left -= step
+        }
+        out.push(n)
+    }
+    out
+}
+
+/// Adds a shape of which only `t` has been drawn: first its line, then what fills it and its words.
+priv fn add_partly(b: Board, s: Shape, t: f32, a: Area, mut scene: ink.Scene) {
+    if t <= 0.0 { return }
+    if t >= 1.0 { add_shape(b, s, a, mut scene); return }
+    if s.kind == .Image {
+        add_photo(b, s, t, grown(screen_area(b, s.bounds), 3.0), mut scene)
+        return
+    }
+    let c = s.clone()
+    let more = s.letters.len() > 1u64 || s.hatch.len() > 0u64
+    let line = if s.kind == .Text || s.kind == .Note { 1.0 } else if more { low(t / 0.55, 1.0) } else { t }
+    let rest = if s.kind == .Text || s.kind == .Note { t } else if more { limit((t - 0.55) / 0.45, 0.0, 1.0) } else { 0.0 }
+    if line < 1.0 {
+        c.path = cut(s.path, line)
+        c.hatch.clear()
+        // Not filled before it is closed.
+        c.style.fill = 0u32
+    } else { c.hatch = cut(s.hatch, rest) }
+    let known = (s.letters.len().to_f32() * rest).to_u64()
+    while c.letters.len() > known { let _ = try c.letters.pop() }
+    add_shape(b, c, a, mut scene)
+}
+
+priv fn add_replay(b: Board, a: Area, mut scene: ink.Scene) {
+    for i in 0..b.shapes.len() { add_partly(b, b.shapes[i], drawn_part(b, i), a, mut scene) }
+    if b.stage.framed { add_mask(b, b.stage.to, theme(b).paper, mut scene) }
+}
+
+priv fn replay_down(mut b: Board, p: Pt) {
+    b.mouse = p
+    let i = hit(b, p)
+    if i != 0u64 { press(mut b, i) }
+}
+
+priv fn replay_key(mut b: Board, code: u64) {
+    if code == 0x1Bu64 {
+        // The window notices, and drops what it has written.
+        if b.stage.film >= 0.0 { b.film_done(); return }
+        b.leave_stage()
+        return
+    }
+    if code == 0x20u64 { press(mut b, AGAIN) }
+}
+
+// ---- Video ----
+
+/// How long the video is, in milliseconds. The finished drawing stays a while.
+pub fn Board.film_length(b: Board) -> f32 { b.stage.whole + 1600.0 }
+
+/// Whether a video is being made. It ends when the user calls it off.
+pub fn Board.filming(b: Board) -> bool { b.stage.mode == .Replay && b.stage.film >= 0.0 }
+
+pub fn Board.film_start(mut b: Board) {
+    if b.stage.mode != .Replay { return }
+    b.stage.film = 0.0
+    b.stage.now = 0.0
+    b.touch_all()
+}
+
+/// Ends a video, finished or not.
+pub fn Board.film_done(mut b: Board) {
+    b.stage.film = -1.0
+    b.stage.now = b.stage.whole
+    b.touch_all()
+}
+
+/// Draws the video's picture for `ms` into `px`, `w` by `h` pixels, and shows the same on screen.
+pub fn Board.film_frame(mut b: Board, ms: f32, w: u64, h: u64, mut px: Vec<u32>) needs { std.tasks.Tasks } {
+    replay_to(mut b, ms)
+    let was = b.stage.film
+    b.stage.film = limit(ms / b.film_length(), 0.0, 1.0)
+    if (was * 100.0).to_u32() != (b.stage.film * 100.0).to_u32() { touch_bars(mut b) }
+    let (bw, bh, k, cam, zoom) = (b.w, b.h, b.k, b.cam, b.zoom)
+    b.w = w.to_f32()
+    b.h = h.to_f32()
+    // As big as on a screen of this size.
+    b.k = b.h / 1080.0
+    let part = b.stage.to
+    look_at(mut b, part, if b.stage.framed { 0.0 } else { 40.0 }, 0.0)
+    let a = Area { x0: 0.0, y0: 0.0, x1: b.w, y1: b.h }
+    let scene = ink.Scene { paper: theme(b).paper }
+    add_replay(b, a, mut scene)
+    scene.images = std.mem.replace(mut b.images, [])
+    ink.paint(mut px, w, ink.Block { x0: 0, y0: 0, x1: w, y1: h }, scene)
+    b.images = std.mem.replace(mut scene.images, [])
+    b.w = bw
+    b.h = bh
+    b.k = k
+    b.cam = cam
+    b.zoom = zoom
+}
+
+// ---- Glass over the screen ----
+
+/// An empty sheet of glass, with a red pen ready.
+pub fn glass(k: f32, light: bool) -> Board {
+    let b = Board.new(k)
+    b.light = light
+    b.dots = false
+    b.style = Style { color: 2 }
+    b.stage.mode = .Glass
+    b
+}
+
+/// Whether clicks go through the glass, to the programs under it.
+priv fn is_open_glass(b: Board) -> bool { b.stage.mode == .Glass && b.tool == .Hand }
+
+/// Hides the bars, for a picture of the screen with what was drawn on it.
+pub fn Board.bare(mut b: Board) {
+    stop_typing(mut b)
+    close_sheet(mut b)
+    unpick(mut b)
+    b.trail.clear()
+    b.tip = false
+    b.stage.film = 0.0
+    b.touch_all()
+}
+
+/// The keys that mean something on glass. Returns true for all others.
+priv fn glass_key(mut b: Board, code: u64, ctrl: bool) -> bool {
+    if b.editing != 0u32 && !(ctrl && code == 0x53u64) { return false }
+    if code == 0x1Bu64 {
+        if b.drag != .None || b.sheet != .Nothing { return false }
+        b.wanted = .Done
+        return true
+    }
+    if ctrl {
+        if code == 0x53u64 && b.drag == .None { b.wanted = .KeepGlass }
+        return code != 0x5Au64 && code != 0x59u64
+    }
+    if code == 0x56u64 || code == 0x31u64 { choose(mut b, .Hand); return true }
+    for known in [0x50u64, 0x4D, 0x41, 0x4C, 0x52, 0x4F, 0x44, 0x54, 0x4B, 0x45, 0x4E] { if code == known { return false } }
+    true
+}
+
+/// Redraws what changed, as see-through pixels with their colours multiplied by their alpha. `black`
+/// and `white` hold the same drawing on paper of these colours: where the two differ, the screen
+/// shows through.
+pub fn Board.paint_glass(mut b: Board, mut out: Vec<u32>, mut black: Vec<u32>, mut white: Vec<u32>) -> Vec<ink.Block> needs { std.tasks.Tasks } {
+    let dirty = std.mem.replace(mut b.dirty, [])
+    let blocks: Vec<ink.Block> = []
+    let w = b.w.to_u64()
+    // A trace of colour catches the mouse. Without it, Windows gives it to what is below.
+    let empty = if is_open_glass(b) || b.stage.film >= 0.0 { 0u32 } else { 0x01000000u32 }
+    for d in move dirty {
+        let at = ink.Block { x0: high(d.x0, 0.0).to_u64(), y0: high(d.y0, 0.0).to_u64(), x1: low(d.x1.ceil(), b.w).to_u64(), y1: low(d.y1.ceil(), b.h).to_u64() }
+        if at.x0 >= at.x1 || at.y0 >= at.y1 { continue }
+        let scene = compose(b, Area { x0: at.x0.to_f32(), y0: at.y0.to_f32(), x1: at.x1.to_f32(), y1: at.y1.to_f32() }, false)
+        scene.images = std.mem.replace(mut b.images, [])
+        scene.paper = 0xFF000000u32
+        ink.paint(mut black, w, at, scene)
+        scene.paper = 0xFFFFFFFFu32
+        ink.paint(mut white, w, at, scene)
+        b.images = std.mem.replace(mut scene.images, [])
+        for y in at.y0..at.y1 {
+            for i in y * w + at.x0..y * w + at.x1 {
+                let c = black[i]
+                let clear = ((white[i] >> 8u32) & 0xFFu32).saturating_sub((c >> 8u32) & 0xFFu32)
+                out[i] = if clear >= 255u32 { empty } else { ((255u32 - clear) << 24u32) | (c & 0xFFFFFFu32) }
+            }
+        }
+        blocks.push(at)
+    }
+    blocks
+}

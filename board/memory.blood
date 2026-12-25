@@ -12,7 +12,7 @@ priv struct Memory {
 }
 
 /// Whether there is room for an old board, and none has been looked for.
-pub fn Board.may_recall(b: Board) -> bool { b.shapes.len() == 0u64 && !b.memory.tried && !b.finder.open && b.drag == .None && b.sheet == .Nothing && b.w > 0.0 }
+pub fn Board.may_recall(b: Board) -> bool { b.stage.mode == .Board && b.shapes.len() == 0u64 && !b.memory.tried && !b.finder.open && b.drag == .None && b.sheet == .Nothing && b.w > 0.0 }
 
 /// Marks that one has been looked for, found or not.
 pub fn Board.recalled(mut b: Board) { b.memory.tried = true }

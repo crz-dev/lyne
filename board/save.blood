@@ -54,11 +54,12 @@ pub fn encode(b: Board, place: Place) -> std.bytes.Bytes {
     out.push_u32_le(MAGIC)
     out.push_u32_le(VERSION)
     out.push_u64_le(b.id)
-    out.push_u32_le(tool_number(b.tool))
+    out.push_u32_le(tool_number(resting_tool(b)))
     out.push_u32_le((if b.light { 1u32 } else { 0u32 }) | (if b.dots { 2u32 } else { 0u32 }) | (short_color(b.note_color) << 8u32))
     if is_custom(b.note_color) { out.push_u32_le(b.note_color) }
     put_style(mut out, b.style)
-    for v in [b.cam.x, b.cam.y, b.zoom] { out.push_u32_le(v.to_bits()) }
+    let (cam, zoom) = resting_view(b)
+    for v in [cam.x, cam.y, zoom] { out.push_u32_le(v.to_bits()) }
     for v in [place.left, place.top, place.right, place.bottom] { out.push_u32_le((v.to_i64() & 0xFFFFFFFFi64).to_u32()) }
     out.push_u32_le(if place.maximised { 1u32 } else { 0u32 })
     let used = Set.new<u32>()

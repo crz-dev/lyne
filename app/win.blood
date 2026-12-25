@@ -50,6 +50,10 @@ pub struct Metrics { w: u32 = 0, h: u32 = 0, x: i32 = 0, y: i32 = 0, step_x: i16
 @repr(C) @derive(Copy)
 pub struct Matrix { a: u16 = 0, xx: i16 = 1, b: u16 = 0, xy: i16 = 0, c: u16 = 0, yx: i16 = 0, d: u16 = 0, yy: i16 = 1 }
 
+/// MONITORINFO: a display, and the part of it the taskbar leaves free.
+@repr(C) @derive(Copy)
+pub struct Display { size: u32 = 40, all: Rect = Rect {}, free: Rect = Rect {}, flags: u32 = 0 }
+
 /// SYSTEMTIME.
 @repr(C) @derive(Copy)
 pub struct Moment { year: u16 = 0, month: u16 = 0, weekday: u16 = 0, day: u16 = 0, hour: u16 = 0, minute: u16 = 0, second: u16 = 0, ms: u16 = 0 }
@@ -95,6 +99,17 @@ pub extern service Sys {
     fn languages() -> u16 = "GetUserDefaultUILanguage";
     /// Calls any function, or the one `at` bytes into the table of the object `this`.
     fn invoke(this: u64, at: u64, how: u32, back: u16, count: u32, kinds: u64, values: u64, result: u64) -> i32 = "DispCallFunc";
+    fn move_bytes(to: u64, @ptr from: [u8], count: u64) = "RtlMoveMemory";
+    fn move_pixels(to: u64, @ptr from: [u32], count: u64) = "RtlCopyMemory";
+    fn replace(from: u64, to: u64, how: u32) -> i32 = "MoveFileExW";
+    fn stay_awake(how: u32) -> u32 = "SetThreadExecutionState";
+    fn mouse_at(mut p: Spot) -> i32 = "GetCursorPos";
+    fn display_at(p: u64, how: u32) -> u64 = "MonitorFromPoint";
+    fn display_of(hwnd: u64, how: u32) -> u64 = "MonitorFromWindow";
+    fn display(monitor: u64, mut out: Display) -> i32 = "GetMonitorInfoW";
+    fn move_window(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, how: u32) -> i32 = "SetWindowPos";
+    fn show_layer(hwnd: u64, form: u64) -> i32 = "UpdateLayeredWindowIndirect";
+    fn exists(hwnd: u64) -> i32 = "IsWindow";
     fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
     fn post(hwnd: u64, kind: u32, w: u64, l: i64) -> i32 = "PostMessageW";
     fn sleep(ms: u32) = "Sleep";

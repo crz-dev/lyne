@@ -61,6 +61,13 @@ priv const RETURN: u64 = 70
 priv const LINK: u64 = 78
 priv const OPEN_LINK: u64 = 79
 priv const UNLINK: u64 = 80
+priv const AGAIN: u64 = 27
+priv const FILM: u64 = 28
+priv const DONE: u64 = 29
+priv const KEEP_GLASS: u64 = 30
+priv const GLASS: u64 = 19
+priv const PRESENT: u64 = 39
+priv const REPLAY: u64 = 40
 priv const INKS: u64 = 41
 /// Behind the palette, every other colour.
 priv const DYES: u64 = 49
@@ -114,7 +121,10 @@ priv fn kind_of(b: Board, id: u64) -> Option<Kind> {
 }
 
 priv fn button_name(b: Board, id: u64) -> str {
+    if id == HAND && b.stage.mode == .Glass { return "Use what is below   V" }
     match id {
+        27 => "Play it again   Space", 28 => if b.stage.film >= 0.0 { "Esc stops it" } else { "Save it as a video" }, 29 => "Done   Esc", 30 => "Keep on a new board   Ctrl S"
+        19 => "On top of the screen", 39 => "Present the frames   F5", 40 => "Replay the drawing"
         1 => "Select   V", 2 => "Move around   H", 3 => "Rectangle   R", 4 => "Ellipse   O"
         5 => "Diamond   D", 6 => "Shapes   S", 7 => "Arrow   A", 8 => "Line   L"
         9 => "Pen   P", 10 => "Marker   M", 11 => "Text   T", 13 => "Picture   I", 12 => "Eraser   E", 14 => "Post-it   N", 15 => "Laser pointer   K", 16 => "More tools", 17 => "Frame   F", 18 => "Library   B"
@@ -149,6 +159,9 @@ priv fn button_width(bar: Bar, id: u64) -> f32 {
     if id == LEVEL { return 54.0 }
     if id == MENU { return 48.0 + bar.room }
     if id == STYLE { return 66.0 }
+    if id == AGAIN { return 62.0 }
+    if id == FILM { return 112.0 }
+    if id == DONE && bar.tall < 38.0 { return 56.0 }
     if id >= INKS && id <= DYES { return 27.0 }
     bar.wide
 }
@@ -220,6 +233,26 @@ priv fn bars(b: Board) -> Vec<Bar> {
     let k = b.k
     let out: Vec<Bar> = []
     let edge = 14.0 * k
+    if b.stage.mode == .Show { return out }
+    if b.stage.mode == .Replay {
+        let bar = Bar { x: 0.0, y: b.h - edge - 44.0 * k, tall: 32.0, wide: 32.0, ids: [AGAIN, FILM, GAP, DONE].to_vec() }
+        bar.x = ((b.w - bar_width(bar) * k) * 0.5).floor()
+        out.push(bar)
+        return out
+    }
+    if b.stage.mode == .Glass {
+        if b.stage.film >= 0.0 { return out }
+        let tools = Bar { x: 0.0, y: edge, tall: 38.0, wide: 38.0, ids: [HAND, GAP, 9u64, 10u64, 7u64, 3u64, TEXT, ERASER, LASER_TOOL, GAP, UNDO, KEEP_GLASS, DONE].to_vec() }
+        tools.x = high(((b.w - bar_width(tools) * k) * 0.5).floor(), edge)
+        out.push(tools)
+        let ids = style_ids(b)
+        if ids.len() > 0u64 {
+            let looks = Bar { x: 0.0, y: edge + 58.0 * k, tall: 32.0, wide: 32.0, ids }
+            looks.x = high(((b.w - bar_width(looks) * k) * 0.5).floor(), edge)
+            out.push(looks)
+        }
+        return out
+    }
     let top = Bar { x: 0.0, y: edge, tall: 38.0, wide: 38.0, ids: [SELECT, GAP, 9u64, MORE, 7u64, TEXT, 14u64, ERASER, GAP, TOOLS].to_vec() }
     top.x = high(((b.w - bar_width(top) * k) * 0.5).floor(), edge)
     let top_x = top.x
@@ -402,6 +435,16 @@ priv fn press(mut b: Board, id: u64) {
         92 => if framed(b) is .Some(i) { edit_text(mut b, i) }
         90 => zoom_to_fit(mut b)
         94 => ask(mut b, .Snip)
+        19 => ask(mut b, .Glass)
+        39 => start_show(mut b)
+        40 => start_replay(mut b)
+        27 => if b.stage.film < 0.0 {
+            b.stage.now = 0.0
+            b.touch_all()
+        }
+        28 => if b.stage.film < 0.0 { b.wanted = .Film }
+        29 => if b.stage.mode == .Glass { b.wanted = .Done } else { replay_key(mut b, 0x1Bu64) }
+        30 => b.wanted = .KeepGlass
         _ => {}
     }
 }
@@ -876,6 +919,8 @@ priv fn shape_icon(o: Pt, k: f32, kind: Kind, a: Pt, z: Pt, ink: u32, mut scene:
 
 priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
     let k = b.k
+    // On glass, an arrow stands for using what is below.
+    if id == HAND && b.stage.mode == .Glass { icon(Pt { x: (a.x0 + a.x1) * 0.5 - 10.0 * k, y: (a.y0 + a.y1) * 0.5 - 10.0 * k }, k, [4.5, 3.0, 8.6, 16.6, 10.8, 10.8, 16.6, 8.6, 4.5, 3.0], 0.8, if is_active(b, HAND) { t.lit } else { t.plain }, mut scene); return }
     if id == TOOLS && stand_in(b) != TOOLS { add_icon(b, stand_in(b), a, t, mut scene); return }
     let o = Pt { x: (a.x0 + a.x1) * 0.5 - 10.0 * k, y: (a.y0 + a.y1) * 0.5 - 10.0 * k }
     let c = if is_active(b, id) { t.lit } else { t.plain }
@@ -989,6 +1034,20 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
             icon(o, k, [5.5, 10.0, 14.5, 10.0], 0.8, c, mut scene)
             icon(o, k, [10.0, 5.5, 10.0, 14.5], 0.8, c, mut scene)
         }
+        29 => {
+            icon(o, k, [5.0, 5.0, 15.0, 15.0], 0.8, c, mut scene)
+            icon(o, k, [15.0, 5.0, 5.0, 15.0], 0.8, c, mut scene)
+        }
+        19 => {
+            icon(o, k, [9.0, 14.6, 3.6, 14.6, 2.6, 13.6, 2.6, 4.4, 3.6, 3.4, 16.4, 3.4, 17.4, 4.4, 17.4, 7.0], 0.8, c, mut scene)
+            icon(o, k, [10.6, 17.2, 11.2, 14.4, 16.2, 9.4, 18.2, 11.4, 13.2, 16.4, 10.6, 17.2], 0.8, c, mut scene)
+        }
+        39 => {
+            icon(o, k, [2.6, 3.6, 17.4, 3.6], 0.8, c, mut scene)
+            icon(o, k, [3.8, 3.6, 3.8, 12.4, 16.2, 12.4, 16.2, 3.6], 0.8, c, mut scene)
+            icon(o, k, [6.6, 17.0, 10.0, 12.6, 13.4, 17.0], 0.8, c, mut scene)
+        }
+        40 => icon(o, k, [6.0, 3.6, 16.0, 10.0, 6.0, 16.4, 6.0, 3.6], 0.8, c, mut scene)
         94 => {
             for corner in [[3.0f32, 7.0, 3.0, 4.0, 4.0, 3.0, 7.0, 3.0], [13.0, 3.0, 16.0, 3.0, 17.0, 4.0, 17.0, 7.0], [17.0, 13.0, 17.0, 16.0, 16.0, 17.0, 13.0, 17.0], [7.0, 17.0, 4.0, 17.0, 3.0, 16.0, 3.0, 13.0]] { icon(o, k, corner, 0.8, c, mut scene) }
             icon(o, k, [10.0, 7.2, 10.0, 12.8], 0.8, c, mut scene)
@@ -1033,7 +1092,7 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
             icon(o, k, [6.2, 8.8, 10.0, 12.6, 13.8, 8.8], 0.8, c, mut scene)
             icon(o, k, [3.0, 12.5, 3.0, 15.8, 4.2, 17.0, 15.8, 17.0, 17.0, 15.8, 17.0, 12.5], 0.8, c, mut scene)
         }
-        71 => {
+        71 | 30 => {
             icon(o, k, [11.5, 2.8, 5.2, 2.8, 4.2, 3.8, 4.2, 16.2, 5.2, 17.2, 14.8, 17.2, 15.8, 16.2, 15.8, 7.1, 11.5, 2.8], 0.8, c, mut scene)
             icon(o, k, [7.4, 11.2, 12.6, 11.2], 0.8, c, mut scene)
             icon(o, k, [10.0, 8.6, 10.0, 13.8], 0.8, c, mut scene)
@@ -1160,6 +1219,9 @@ priv fn add_interface(b: Board, a: Area, mut scene: ink.Scene) {
                 let c = t.plain
                 say(b, "Style", Pt { x: at.x0 + 12.0 * k, y: (at.y0 + at.y1) * 0.5 + 4.6 * k }, 13.0, c, a, true, mut scene)
                 icon(Pt { x: at.x1 - 25.0 * k, y: (at.y0 + at.y1) * 0.5 - 10.0 * k }, k, [7.0, 11.4, 10.0, 8.6, 13.0, 11.4], 0.75, c, mut scene)
+            } else if id == AGAIN || id == FILM || (id == DONE && b.stage.mode == .Replay) {
+                let word = if id == AGAIN { "Again" } else if id == DONE { "Done" } else if b.stage.film >= 0.0 { "Saving ${(b.stage.film * 100.0).to_u64()}%" } else { "Save as video" }
+                say(b, word, Pt { x: (at.x0 + at.x1 - said(b, word, 13.0) * k) * 0.5, y: (at.y0 + at.y1) * 0.5 + 4.6 * k }, 13.0, if id == AGAIN && b.stage.film >= 0.0 { t.faint } else { t.plain }, a, true, mut scene)
             } else if id == LEVEL {
                 let level = "${b.percent_now()}%"
                 say(b, level, Pt { x: (at.x0 + at.x1 - said(b, level, 13.0) * k) * 0.5, y: (at.y0 + at.y1) * 0.5 + 4.6 * k }, 13.0, t.plain, a, true, mut scene)
@@ -1187,7 +1249,7 @@ priv fn add_interface(b: Board, a: Area, mut scene: ink.Scene) {
 priv fn compose(b: Board, a: Area, bare: bool) -> ink.Scene {
     let t = theme(b)
     let scene = ink.Scene { paper: t.paper }
-    if b.dots && !bare {
+    if b.dots && !bare && b.stage.mode == .Board {
         // Three in four fade as the view zooms out, until only the rest is left. So the dots
         // never crowd together, and never jump.
         let step = 24.0 * scale(b)
@@ -1198,13 +1260,21 @@ priv fn compose(b: Board, a: Area, bare: bool) -> ink.Scene {
         scene.dots = ink.Dots { x: o.x, y: o.y, step, size, ink: ink.mix(t.paper, t.dot, (part * 256.0).to_u32()) }
         scene.coarse = ink.Dots { x: o.x, y: o.y, step: step * 4.0, size, ink: t.dot }
     }
-    for i in 0..b.shapes.len() { add_shape(b, b.shapes[i], a, mut scene) }
+    if b.stage.mode == .Replay && !bare {
+        add_replay(b, a, mut scene)
+        add_interface(b, a, mut scene)
+        return scene
+    }
+    let show = b.stage.mode == .Show && !bare
+    // The edges and names of frames are for making slides, not for showing them.
+    for i in 0..b.shapes.len() { if !show || b.shapes[i].kind != .Frame { add_shape(b, b.shapes[i], a, mut scene) } }
     if bare { return scene }
-    add_badges(b, a, mut scene)
+    if !show { add_badges(b, a, mut scene) }
     if b.drag == .Draw { add_shape(b, b.live, a, mut scene) }
     add_selection(b, a, mut scene)
     add_laser(b, a, mut scene)
-    if b.shapes.len() == 0u64 && b.drag != .Draw {
+    if show { add_show(b, a, mut scene); return scene }
+    if b.stage.mode == .Board && b.shapes.len() == 0u64 && b.drag != .Draw {
         add_welcome(b, a, mut scene)
         add_memory(b, a, mut scene)
     }

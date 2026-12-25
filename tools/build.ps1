@@ -1,5 +1,5 @@
 # Builds build\lyne.exe as a windowed app (no console).
-param([string]$Version = '0.8.0')
+param([string]$Version = '0.9.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"

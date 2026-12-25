@@ -1,0 +1,232 @@
+/// Drawing on top of any program: a sheet of glass over the whole display, above everything else.
+/// What runs below goes on running, and gets the mouse whenever the glass is told to let it through.
+namespace lyne
+
+/// The picture Windows shows, with its pixels at `bits`, and what the drawing looks like on black
+/// and on white, from which it is made. `form` holds what Windows is told about each change.
+priv struct Pane { sheet: Sheet, bits: u64, form: u64, out: Vec<u32>, black: Vec<u32>, white: Vec<u32> }
+
+priv fn new_pane(at: lyne.win.Rect) -> Option<Pane> needs { lyne.win.Sys, std.Unsafe } {
+    let w = at.right - at.left
+    let h = at.bottom - at.top
+    if w <= 0i32 || h <= 0i32 { return .None }
+    let form = lyne.win.Sys.alloc(0x40u32, 128u64)
+    let words = std.ffi.MutPtr.from_raw<u64>(form)
+    let dc = lyne.win.Sys.memory_dc(0u64)
+    let bitmap = lyne.win.Sys.bitmap(dc, lyne.win.Bitmap { width: w, height: -h }, 0u32, form, 0u64, 0u32)
+    let bits = words.read()
+    if bitmap == 0u64 || bits == 0u64 {
+        let _ = lyne.win.Sys.delete_dc(dc)
+        let _ = lyne.win.Sys.free(form)
+        return .None
+    }
+    // UPDATELAYEREDWINDOWINFO, and behind it what it points to: where the window is, its size, the
+    // corner of the picture, how it is blended, and the part that changed.
+    for (i, v) in [(0u64, 80u64), (2u64, form + 80u64), (3u64, form + 88u64), (4u64, dc), (5u64, form + 96u64), (7u64, form + 104u64), (8u64, 2u64), (9u64, form + 112u64)] { words.write_at(i, v) }
+    let parts = std.ffi.MutPtr.from_raw<i32>(form)
+    for (i, v) in [(20u64, at.left), (21u64, at.top), (22u64, w), (23u64, h), (26u64, 0x01FF0000i32)] { parts.write_at(i, v) }
+    let n = w.to_u64() * h.to_u64()
+    .Some(Pane { sheet: Sheet { dc, bitmap, was: lyne.win.Sys.select(dc, bitmap) }, bits, form, out: Vec.filled<u32>(n, 0u32), black: Vec.filled<u32>(n, 0u32), white: Vec.filled<u32>(n, 0u32) })
+}
+
+/// Brings the glass up to date.
+priv fn show_pane(hwnd: u64, mut b: board.Board, mut p: Pane) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+    let w = b.w.to_u64()
+    let blocks = b.paint_glass(mut p.out, mut p.black, mut p.white)
+    let changed = std.ffi.MutPtr.from_raw<i32>(p.form + 112u64)
+    for i in 0..blocks.len() {
+        let at = blocks[i]
+        for y in at.y0..at.y1 {
+            let row: [u32] = p.out[y * w + at.x0..y * w + at.x1]
+            lyne.win.Sys.move_pixels(p.bits + (y * w + at.x0) * 4u64, row, (at.x1 - at.x0) * 4u64)
+        }
+        for (n, v) in [(0u64, at.x0), (1u64, at.y0), (2u64, at.x1), (3u64, at.y1)] { changed.write_at(n, v.to_i32()) }
+        let _ = lyne.win.Sys.show_layer(hwnd, p.form)
+    }
+}
+
+/// The display the mouse is on.
+priv fn display_here() -> lyne.win.Display needs { lyne.win.Sys } {
+    let at = lyne.win.Spot {}
+    let _ = lyne.win.Sys.mouse_at(mut at)
+    let out = lyne.win.Display {}
+    // A POINT goes along as one number.
+    let packed = ((at.y.to_i64() << 32i64) | (at.x.to_i64() & 0xFFFFFFFFi64)).to_u64()
+    let _ = lyne.win.Sys.display(lyne.win.Sys.display_at(packed, 2u32), mut out)
+    out
+}
+
+/// Has the user draw over the screen until they are done. Returns a picture of it all if they want
+/// to keep it on a board.
+priv fn draw_over(mut s: Session, k: f32, light: bool) -> Option<Shot> needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.tasks.Tasks, std.sys.Fs } {
+    let name = wide("lyne-glass")
+    // Asked for twice: the first one is still there.
+    let other = lyne.win.Sys.find(name, 0u64)
+    if other != 0u64 {
+        let _ = lyne.win.Sys.to_front(other)
+        return .None
+    }
+    let all = display_here().all
+    let w = all.right - all.left
+    let h = all.bottom - all.top
+    let .Some(pane) = new_pane(all) else { return .None }
+    let cursors = pointers()
+    let instance = lyne.win.Sys.module(0u64)
+    let _ = lyne.win.Sys.register(lyne.win.Class { style: 8u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 40i32, instance, icon: 0u64, cursor: cursors[1], brush: 0u64, menu: 0u64, name })
+    // See-through, off the taskbar and above all others.
+    let hwnd = lyne.win.Sys.create(0x80088u32, name, wide("lyne"), 0x80000000u32, all.left, all.top, w, h, 0u64, 0u64, instance, 0u64)
+    let out: Option<Shot> = .None
+    if hwnd != 0u64 {
+        let _ = lyne.win.Sys.set_slot(hwnd, HANDED, COVER)
+        let b = board.glass(k, light)
+        b.resize(w.to_f32(), h.to_f32())
+        if over_loop(hwnd, mut b, mut s, mut pane, cursors) {
+            b.bare()
+            show_pane(hwnd, mut b, mut pane)
+            for _ in 0..3u64 { let _ = lyne.win.Sys.flush() }
+            if taken(all.left, all.top, w, h) is .Some(t) {
+                let (sheet, px) = t
+                drop_sheet(sheet)
+                for i in 0..px.len() { px[i] = px[i] | 0xFF000000u32 }
+                out = .Some(Shot { px, w: w.to_u64(), h: h.to_u64() })
+            }
+        }
+        if lyne.win.Sys.exists(hwnd) != 0i32 { let _ = lyne.win.Sys.close(hwnd) }
+    }
+    drop_sheet(pane.sheet)
+    let _ = lyne.win.Sys.free(pane.form)
+    out
+}
+
+/// Runs until the user is done. Returns whether they want to keep it.
+priv fn over_loop(hwnd: u64, mut b: board.Board, mut s: Session, mut pane: Pane, cursors: [u64; 9]) -> bool needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.tasks.Tasks, std.sys.Fs } {
+    show_pane(hwnd, mut b, mut pane)
+    let _ = lyne.win.Sys.show(hwnd, 5i32)
+    let _ = lyne.win.Sys.to_front(hwnd)
+    // The names on the buttons can wait until it is up.
+    for c in 32..127u32 { teach(mut b, mut s.fonts, board.INTERFACE + c) }
+    b.touch_all()
+    let m = lyne.win.Msg {}
+    let clock = 0u64
+    let pointer = 99u64
+    let watching = false
+    let resting = false
+    loop {
+        show_pane(hwnd, mut b, mut pane)
+        let more = true
+        if b.gliding() {
+            let _ = lyne.win.Sys.flush()
+            let now = std.perf.now_ns()
+            b.step(if clock == 0u64 { 7.0 } else { (now - clock).to_f32() / 1000000.0 })
+            clock = now
+            more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+        } else {
+            clock = 0u64
+            if lyne.win.Sys.next(mut m, 0u64, 0u32, 0u32) <= 0i32 {
+                lyne.win.Sys.quit(0i32)
+                return false
+            }
+        }
+        while more {
+            if m.kind == 0x0012u32 {
+                // Windows is shutting down: pass it on.
+                lyne.win.Sys.quit(0i32)
+                return false
+            }
+            if m.hwnd == hwnd && m.kind == 0x0113u32 {
+                if m.w == 3u64 { b.rested(m.time.to_f64()) } else {
+                    let _ = lyne.win.Sys.stop_timer(hwnd, 2u64)
+                    resting = false
+                    b.show_tip()
+                }
+            } else if m.hwnd != hwnd || !input(hwnd, mut b, mut s, m) {
+                let _ = lyne.win.Sys.translate(m)
+                let _ = lyne.win.Sys.dispatch(m)
+                if lyne.win.Sys.exists(hwnd) == 0i32 { return false }
+            }
+            if b.wanted == .Done { return false }
+            if b.wanted == .KeepGlass { return true }
+            b.wanted = .Nothing
+            more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+        }
+        if b.resting() != watching {
+            watching = !watching
+            if watching { let _ = lyne.win.Sys.timer(hwnd, 3u64, 60u32, 0u64) } else { let _ = lyne.win.Sys.stop_timer(hwnd, 3u64) }
+        }
+        if b.tip_due() != resting {
+            resting = !resting
+            if resting { let _ = lyne.win.Sys.timer(hwnd, 2u64, 500u32, 0u64) } else { let _ = lyne.win.Sys.stop_timer(hwnd, 2u64) }
+        }
+        let want = b.pointer(false)
+        if want != pointer {
+            pointer = want
+            let _ = lyne.win.Sys.set_class(hwnd, -12i32, cursors[want])
+            let _ = lyne.win.Sys.set_cursor(cursors[want])
+        }
+    }
+}
+
+/// The same from an open board, which stays out of the way and gets the picture.
+priv fn glass_here(hwnd: u64, mut b: board.Board, mut s: Session) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.tasks.Tasks, std.sys.Fs } {
+    let how = if lyne.win.Sys.maximised(hwnd) != 0i32 { 3i32 } else { 5i32 }
+    let _ = lyne.win.Sys.show(hwnd, 0i32)
+    let shot = draw_over(mut s, b.k, b.light)
+    let _ = lyne.win.Sys.show(hwnd, how)
+    let _ = lyne.win.Sys.to_front(hwnd)
+    if move shot is .Some(p) { add_shot(mut b, move p) }
+}
+
+/// Has the window fill its display, or puts it back to `was`, which it fills in first.
+priv fn fill_screen(hwnd: u64, on: bool, mut was: lyne.win.Placement) needs { lyne.win.Sys } {
+    if on {
+        let _ = lyne.win.Sys.placement(hwnd, mut was)
+        let d = lyne.win.Display {}
+        let _ = lyne.win.Sys.display(lyne.win.Sys.display_of(hwnd, 2u32), mut d)
+        let _ = lyne.win.Sys.set_slot(hwnd, LOOKS, BORDERLESS)
+        let _ = lyne.win.Sys.move_window(hwnd, 0u64, d.all.left, d.all.top, d.all.right - d.all.left, d.all.bottom - d.all.top, 0x24u32)
+        // Neither the screen nor the PC goes to sleep during a talk.
+        let _ = lyne.win.Sys.stay_awake(0x80000003u32)
+    } else {
+        let _ = lyne.win.Sys.set_slot(hwnd, LOOKS, 0x10CF0000u64)
+        let _ = lyne.win.Sys.set_placement(hwnd, was)
+        let _ = lyne.win.Sys.move_window(hwnd, 0u64, 0i32, 0i32, 0i32, 0i32, 0x27u32)
+        let _ = lyne.win.Sys.stay_awake(0x80000000u32)
+    }
+}
+
+/// Where Windows keeps the style of a window, and that of one without a frame.
+priv const LOOKS: i32 = -16
+priv const BORDERLESS: u64 = 0x90000000
+
+// ---- Video ----
+
+/// Asks where to save the video of a replay, and starts it.
+priv fn start_film(hwnd: u64, mut b: board.Board, home: Home) -> Option<lyne.film.Film> needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs } {
+    let first = if is_untitled(home, home.path) || home.path.is_empty() { "lyne" } else { name_of(home.path) }
+    let .Some(name) = ask_where(hwnd, true, "Save this drawing as a video", "MP4 video|*.mp4|", "mp4", first, "") else { return .None }
+    let path = if has_ending(name, ".mp4") { name.clone() } else { "${name}.mp4" }
+    if path.len() != name.len() && !may_replace(hwnd, path) { return .None }
+    let film = lyne.film.begin(path)
+    if film.is_none() { tell(hwnd, "The video couldn't be started. Try another folder. On the N editions of Windows, videos need Microsoft's Media Feature Pack.") } else { b.film_start() }
+    film
+}
+
+/// Makes one more picture of the video, and ends it after the last.
+priv fn film_on(hwnd: u64, mut b: board.Board, mut s: Session) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs } {
+    let .Some(film) = std.mem.replace(mut s.film, .None) else { return }
+    let f = film
+    let went = lyne.film.step(mut f, mut b)
+    if went == .On {
+        s.film = .Some(f)
+        return
+    }
+    let ok = false
+    if went == .Done { ok = lyne.film.finish(move f) } else { lyne.film.drop_film(move f) }
+    b.film_done()
+    if !ok { tell(hwnd, "The video couldn't be saved there. Try another folder.") }
+}
+
+/// Gives up on a video that isn't finished.
+priv fn end_film(mut s: Session) needs { lyne.win.Sys, std.Unsafe } {
+    if std.mem.replace(mut s.film, .None) is .Some(f) { lyne.film.drop_film(move f) }
+}

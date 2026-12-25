@@ -108,6 +108,8 @@ pub struct Board {
     priv memory: Memory = Memory {}
     /// The laser's line, oldest point first, fading away.
     priv trail: Vec<Spark> = []
+    /// Set while the board is shown, replayed or a sheet of glass.
+    priv stage: Stage = Stage {}
 
     /// The shape whose text is being edited (0 for none), and the selected characters.
     priv editing: u32 = 0
@@ -142,7 +144,7 @@ pub struct Board {
 
 /// What was asked for with a button or key that involves files.
 @derive(Copy, Eq, Show)
-pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture, Snip, Rename, Discard, Frames, Library, Keep, Insert, Link, Linked, Follow, Return }
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture, Snip, Rename, Discard, Frames, Library, Keep, Insert, Link, Linked, Follow, Return, Film, Glass, KeepGlass, Done }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -465,7 +467,8 @@ priv fn finish(mut b: Board) {
         record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
         b.shapes.push(s)
     }
-    if !stay {
+    // On glass, one shape follows another.
+    if !stay && b.stage.mode != .Glass {
         b.shapes[at].on = true
         b.tool = .Select
         touch_picked(mut b)
@@ -568,7 +571,7 @@ priv fn follow(mut b: Board) {
 
 /// Changes the zoom while keeping the board point under `p` still.
 pub fn Board.zoom_at(mut b: Board, p: Pt, to: f32) {
-    if b.drag == .Draw { return }
+    if b.drag == .Draw || is_still(b) { return }
     let still = b.to_board(p)
     b.zoom = limit(to, 0.1, 20.0)
     b.edits += 1u64
@@ -577,7 +580,7 @@ pub fn Board.zoom_at(mut b: Board, p: Pt, to: f32) {
 }
 
 pub fn Board.pan(mut b: Board, dx: f32, dy: f32) {
-    if b.drag == .Draw { return }
+    if b.drag == .Draw || is_still(b) { return }
     b.edits += 1u64
     b.cam = Pt { x: b.cam.x - dx / scale(b), y: b.cam.y - dy / scale(b) }
     b.touch_all()
@@ -587,18 +590,19 @@ pub fn Board.percent_now(b: Board) -> u64 { (b.zoom * 100.0 + 0.5).to_u64() }
 
 /// Eases the zoom to `to` over the next few frames.
 priv fn glide_to(mut b: Board, p: Pt, to: f32) {
-    if b.drag == .Draw { return }
+    if b.drag == .Draw || is_still(b) { return }
     b.glide_zoom = limit(to, 0.1, 20.0)
     b.glide_at = p
 }
 
 /// Whether the view is still moving by itself, so `step` should be called every frame.
-pub fn Board.gliding(b: Board) -> bool { b.glide_zoom > 0.0 || b.glide.x != 0.0 || b.glide.y != 0.0 || b.trail.len() > 0u64 || b.finder.scroll != b.finder.goal }
+pub fn Board.gliding(b: Board) -> bool { b.glide_zoom > 0.0 || b.glide.x != 0.0 || b.glide.y != 0.0 || b.trail.len() > 0u64 || (b.stage.mode == .Show && b.stage.way < 1.0) || b.playing() || b.finder.scroll != b.finder.goal }
 
 /// Moves an easing view, and a fading laser line, on by `ms` milliseconds.
 pub fn Board.step(mut b: Board, ms: f32) {
     if b.finder.open { finder_step(mut b, ms); return }
     if b.trail.len() > 0u64 { cool(mut b, limit(ms, 0.0, 100.0)) }
+    stage_step(mut b, ms)
     let part = 1.0 - std.f32.exp(-limit(ms, 1.0, 100.0) / 38.0)
     if b.glide_zoom > 0.0 {
         let to = b.glide_zoom
@@ -625,6 +629,7 @@ pub fn Board.resize(mut b: Board, w: f32, h: f32) {
         scroll_to(mut b, b.finder.goal)
         b.finder.scroll = b.finder.goal
     }
+    if b.stage.mode == .Show { place_slide(mut b) } else if b.stage.mode == .Replay { place_replay(mut b) }
     b.touch_all()
 }
 
@@ -632,6 +637,7 @@ pub fn Board.show_all(mut b: Board) { zoom_to_fit(mut b) }
 
 /// Shows everything that has been drawn.
 priv fn zoom_to_fit(mut b: Board) {
+    if is_still(b) { return }
     let all = Area {}
     for i in 0..b.shapes.len() { all = joined(all, b.shapes[i].bounds) }
     if all.x1 <= all.x0 || all.y1 <= all.y0 { return }
@@ -650,6 +656,9 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
         if !grab { finder_down(mut b, p) }
         return
     }
+    if b.stage.mode == .Show { show_down(mut b, p, grab); return }
+    if b.stage.mode == .Replay { replay_down(mut b, p); return }
+    if b.stage.mode == .Glass && grab { return }
     b.mouse = p
     hide_tip(mut b)
     if b.drag != .None { return }
@@ -661,6 +670,7 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
     if open == .Keys || (i == 0u64 && (open == .Main || open == .Tools || open == .Actions || open == .Align)) { close_sheet(mut b); return }
     if i != 0u64 && !grab { press(mut b, i); return }
     close_sheet(mut b)
+    if is_open_glass(b) { return }
     let at = b.to_board(p)
     b.from = at
     b.last = at
@@ -846,6 +856,7 @@ pub fn Board.up(mut b: Board) {
         }
         .Tap => {
             b.drag = .None
+            if b.stage.mode == .Show { turn_slide(mut b, true); return }
             let path = b.memory.path.clone()
             ask(mut b, .Open)
             b.picked_file = path
@@ -892,6 +903,8 @@ pub fn Board.wheel(mut b: Board, p: Pt, delta: f32, sideways: bool, zooming: boo
         scroll_to(mut b, b.finder.goal - delta * 0.9 * b.k)
         return
     }
+    if b.stage.mode == .Show && b.stage.way >= 1.0 && delta.abs() >= 100.0 { turn_slide(mut b, delta < 0.0) }
+    if is_still(b) { return }
     let notch = delta.abs() >= 100.0
     if zooming {
         let by = 1.0 + delta.abs() / 120.0 * 0.15
@@ -916,12 +929,14 @@ priv fn choose(mut b: Board, t: Tool) {
     touch_bars(mut b)
     b.tool = t
     if t is .Draw { kind } && is_stock(kind) { b.extra = kind }
+    if b.stage.mode == .Glass { b.touch_all() }
     b.edits += 1u64
     touch_bars(mut b)
 }
 
 /// Finishes any typing, so files hold what is on screen, and leaves the rest to the window.
 priv fn ask(mut b: Board, wanted: Wanted) {
+    b.leave_stage()
     stop_typing(mut b)
     stop_crop(mut b)
     close_sheet(mut b)
@@ -991,6 +1006,9 @@ priv fn bring_copied(mut b: Board, w: f32, h: f32) {
 /// `code` is a Windows virtual key; letters and digits match their upper-case ASCII.
 pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
     if b.finder.open { finder_key(mut b, code, ctrl); return }
+    if b.stage.mode == .Show { show_key(mut b, code, ctrl); return }
+    if b.stage.mode == .Replay { replay_key(mut b, code); return }
+    if b.stage.mode == .Glass && glass_key(mut b, code, ctrl) { return }
     hide_tip(mut b)
     if code == 0x1Bu64 {
         if b.drag != .None { cancel(mut b) } else if b.sheet != .Nothing { close_sheet(mut b) } else if b.cropping != 0u32 { stop_crop(mut b) } else if b.editing != 0u32 { stop_typing(mut b) } else { unpick(mut b); choose(mut b, .Select) }
@@ -1006,6 +1024,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         if again { return }
     }
     if code == 0x70u64 { toggle_sheet(mut b, .Keys); return }
+    if code == 0x74u64 && !ctrl { start_show(mut b); return }
     if ctrl {
         let wanted = match code {
             0x4E => Wanted.New, 0x4F => Wanted.Open, 0x45 => Wanted.Picture, 0x46 => Wanted.Boards
@@ -1091,6 +1110,8 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
 /// 4 to 7 resize (falling, rising, sideways, upright), 8 text.
 pub fn Board.pointer(b: Board, space: bool) -> u64 {
     if b.finder.open { return if inside(close_area(b), b.mouse) || card_at(b, b.mouse).is_some() || b.sheet == .Card { 2u64 } else if inside(search_area(b), b.mouse) { 8u64 } else { 0u64 } }
+    if b.stage.mode == .Show && b.drag == .None { return if b.tool == .Laser { 0u64 } else { 1u64 } }
+    if (b.stage.mode == .Replay || is_open_glass(b)) && b.drag == .None { let i = hit(b, b.mouse); return if i == 0u64 || i == BAR { 0u64 } else { 2u64 } }
     match b.drag {
         .Pan => { return 2u64 }
         .Draw => { return 1u64 }

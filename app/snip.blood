@@ -26,6 +26,25 @@ priv fn drop_sheet(s: Sheet) needs { lyne.win.Sys } {
     let _ = lyne.win.Sys.delete_dc(s.dc)
 }
 
+/// What a part of the screen shows now, as a picture for Windows and as pixels, whose alpha is not
+/// filled in.
+priv fn taken(left: i32, top: i32, w: i32, h: i32) -> Option<(Sheet, Vec<u32>)> needs { lyne.win.Sys } {
+    let .Some(clear) = new_sheet(w, h) else { return .None }
+    let screen = lyne.win.Sys.dc(0u64)
+    let copied = lyne.win.Sys.copy(clear.dc, 0i32, 0i32, w, h, screen, left, top, 0x40CC0020u32)
+    let _ = lyne.win.Sys.release(0u64, screen)
+    let px = Vec.filled<u32>(w.to_u64() * h.to_u64(), 0u32)
+    // Windows wants the picture put aside while it is read.
+    let _ = lyne.win.Sys.select(clear.dc, clear.was)
+    let got = lyne.win.Sys.read_bitmap(clear.dc, clear.bitmap, 0u32, h.to_u32(), mut px, lyne.win.Bitmap { width: w, height: -h }, 0u32)
+    let _ = lyne.win.Sys.select(clear.dc, clear.bitmap)
+    if copied == 0i32 || got == 0i32 {
+        drop_sheet(clear)
+        return .None
+    }
+    .Some((clear, px))
+}
+
 /// Lets the user drag over a part of the screen. `.None` if they thought better of it.
 pub fn snip() -> Option<Shot> needs { lyne.win.Sys, std.Unsafe } {
     let name = wide("lyne-snip")
@@ -36,20 +55,9 @@ pub fn snip() -> Option<Shot> needs { lyne.win.Sys, std.Unsafe } {
     let w = lyne.win.Sys.metric(78i32)
     let h = lyne.win.Sys.metric(79i32)
     if w <= 0i32 || h <= 0i32 { return .None }
-    let .Some(clear) = new_sheet(w, h) else { return .None }
-    let screen = lyne.win.Sys.dc(0u64)
-    let copied = lyne.win.Sys.copy(clear.dc, 0i32, 0i32, w, h, screen, left, top, 0x40CC0020u32)
-    let _ = lyne.win.Sys.release(0u64, screen)
+    let .Some(both) = taken(left, top, w, h) else { return .None }
+    let (clear, px) = both
     let wide_ = w.to_u64()
-    let px = Vec.filled<u32>(wide_ * h.to_u64(), 0u32)
-    // Windows wants the picture put aside while it is read.
-    let _ = lyne.win.Sys.select(clear.dc, clear.was)
-    let got = lyne.win.Sys.read_bitmap(clear.dc, clear.bitmap, 0u32, h.to_u32(), mut px, lyne.win.Bitmap { width: w, height: -h }, 0u32)
-    let _ = lyne.win.Sys.select(clear.dc, clear.bitmap)
-    if copied == 0i32 || got == 0i32 {
-        drop_sheet(clear)
-        return .None
-    }
     let .Some(dark) = new_sheet(w, h) else { drop_sheet(clear); return .None }
     let .Some(shown) = new_sheet(w, h) else { drop_sheet(clear); drop_sheet(dark); return .None }
     let half = Vec.with_capacity<u32>(px.len())

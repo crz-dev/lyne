@@ -117,8 +117,8 @@ priv fn refresh(hwnd: u64, mut b: board.Board, mut pixels: Vec<u32>) needs { lyn
     }
     let blocks = b.paint(mut pixels)
     if blocks.len() > 0u64 { present(hwnd, pixels, w, blocks) }
-    // A fading laser line moves on once per frame, not as fast as it can.
-    if b.glowing() {
+    // A fading laser line and a replay move on once per frame, not as fast as they can.
+    if b.glowing() || b.playing() {
         let _ = lyne.win.Sys.flush()
         return
     }
@@ -325,8 +325,8 @@ priv fn copy_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Un
 /// `dropped` is a board to open that was dropped onto the window, or "", and `lead` the first half of
 /// a typed character that comes in two. `found` is set when the last click was among the cards of
 /// all boards or on a link: the second half of a double click there must not land on the board it
-/// opened. `trail` leads back over the links that were followed.
-priv struct Session { dropped: str = "", lead: u32 = 0, fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0, found: bool = false, words: Words = Words {}, trail: Vec<board.Link> = [] }
+/// opened. `trail` leads back over the links that were followed. `film` is a video being made.
+priv struct Session { dropped: str = "", lead: u32 = 0, fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0, found: bool = false, words: Words = Words {}, trail: Vec<board.Link> = [], film: Option<lyne.film.Film> = .None }
 
 /// The signed 16-bit halves Windows packs mouse positions into.
 priv fn half(l: i64, high: bool) -> i32 {
@@ -514,6 +514,8 @@ priv fn clipboard_key(hwnd: u64, mut b: board.Board, mut s: Session, key: u64) n
 
 /// Where the window is now, or `was` once it has closed.
 priv fn place_of(hwnd: u64, was: board.Place) -> board.Place needs { lyne.win.Sys } {
+    // Filling the screen for a talk is not where it belongs.
+    if (lyne.win.Sys.slot(hwnd, LOOKS) & 0x80000000u64) != 0u64 { return was }
     let p = lyne.win.Placement {}
     if lyne.win.Sys.placement(hwnd, mut p) == 0i32 { return was }
     // A minimised window keeps the maximised state it will return to.
@@ -547,6 +549,13 @@ priv fn only_one(class: u64, path: str) -> bool needs { lyne.win.Sys, std.Unsafe
     got == 0u32 || got == 0x80u32
 }
 
+/// The pointers in the order of `Board.pointer`.
+priv fn pointers() -> [u64; 9] needs { lyne.win.Sys } {
+    let out: [u64; 9] = [32512, 32515, 32649, 32646, 32642, 32643, 32644, 32645, 32513]
+    for i in 0..9u64 { out[i] = lyne.win.Sys.cursor(0u64, out[i]) }
+    out
+}
+
 priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs, std.sys.Env, lyne.codec.Codec } {
     let _ = lyne.win.Sys.dpi_aware(-4i64)
     let k = lyne.win.Sys.system_dpi().to_f32() / 96.0
@@ -559,14 +568,19 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
         shot = snip()
         if shot.is_none() { return 0u8 }
     }
+    // `-over` draws on the screen as it is, and is only about a board if that is to be kept.
+    if given == "-over" {
+        let s = Session {}
+        shot = draw_over(mut s, k, false)
+        if shot.is_none() { return 0u8 }
+        given = "-snip"
+    }
     let fresh = given == "-new" || given == "-snip"
     if std.sys.Env.var("LYNE_DATA").is_none() {
         if shot is .Some(s) { let _ = leave_shot(s) }
         if !only_one(name, given) { return 0u8 }
     }
-    // In the order of `Board.pointer`.
-    let cursors: [u64; 9] = [32512, 32515, 32649, 32646, 32642, 32643, 32644, 32645, 32513]
-    for i in 0..9u64 { cursors[i] = lyne.win.Sys.cursor(0u64, cursors[i]) }
+    let cursors = pointers()
     let atom = lyne.win.Sys.register(lyne.win.Class {
         style: 8u32, proc: lyne.win.Sys.window_proc(), extra: 0i32, window_extra: 40i32, instance
         icon: lyne.win.Sys.icon(instance, 1u64), cursor: cursors[0], brush: 0u64, menu: 0u64, name
@@ -637,11 +651,18 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     // Make sure the loop below runs once for these.
     if foreign || b.unread().is_some() { let _ = lyne.win.Sys.post(hwnd, 0u32, 0u64, 0i64) }
     let m = lyne.win.Msg {}
+    // Whether the window fills the screen, and where it was before.
+    let full = false
+    let before = lyne.win.Placement {}
     let running = true
     while running {
         if b.light != light {
             light = b.light
             dress(hwnd, b)
+        }
+        if b.presenting() != full {
+            full = !full
+            fill_screen(hwnd, full, mut before)
         }
         refresh(hwnd, mut b, mut pixels)
         let due = false
@@ -652,6 +673,11 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             if !more { read_card(mut b, mut session.fonts, mut session.words) }
             clock = 0u64
             if !more && b.gliding() { b.step(16.0) }
+        } else if session.film.is_some() {
+            // Make the next picture of a video, unless something else is waiting.
+            more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+            if !more { film_on(hwnd, mut b, mut session) }
+            clock = 0u64
         } else if words_busy(session.words) {
             // Read a piece of a picture or some handwriting, unless something else is waiting.
             more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
@@ -714,12 +740,17 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
         let anew = left || path == "-new"
         if anew {
             path = ""
+            b.settle()
             b.wanted = .New
         }
         if !b.picked_file.is_empty() { path = std.mem.replace(mut b.picked_file, "") }
         if running && b.wanted != .Nothing {
             let wanted = b.wanted
             b.wanted = .Nothing
+            if wanted == .Film {
+                session.film = start_film(hwnd, mut b, home)
+                wanted = .Nothing
+            }
             let link = std.mem.replace(mut b.picked_link, board.Link {})
             let here = board.Link { id: b.id, name: codes_of(name_of(home.path)) }
             let back = wanted == .Return
@@ -731,7 +762,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
                 if !path.is_empty() { wanted = .Open } else if link.id != 0u64 && link.id != b.id { tell(hwnd, "The board this leads to can't be found. It may have been deleted, or be on a drive that isn't connected.") }
             }
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Snip { snip_here(hwnd, mut b) } else if wanted == .Linked { link_board(hwnd, mut b, mut session.fonts, path) } else if wanted == .Library { show_library(mut b, home, mut session.fonts, "") } else if wanted == .Keep { keep_shape(hwnd, mut b, home, mut session.fonts) } else if wanted == .Insert { insert_shape(hwnd, mut b, path) } else if wanted == .Frames { save_frames(hwnd, mut b, home) } else if wanted == .Discard && b.on_shelf() { discard_shape(hwnd, mut b) } else if wanted == .Rename && b.on_shelf() {
+            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Snip { snip_here(hwnd, mut b) } else if wanted == .Glass { glass_here(hwnd, mut b, mut session) } else if wanted == .Linked { link_board(hwnd, mut b, mut session.fonts, path) } else if wanted == .Library { show_library(mut b, home, mut session.fonts, "") } else if wanted == .Keep { keep_shape(hwnd, mut b, home, mut session.fonts) } else if wanted == .Insert { insert_shape(hwnd, mut b, path) } else if wanted == .Frames { save_frames(hwnd, mut b, home) } else if wanted == .Discard && b.on_shelf() { discard_shape(hwnd, mut b) } else if wanted == .Rename && b.on_shelf() {
                 rename_shape(hwnd, mut b)
                 for i in 0..b.card_count() { for c in b.card_title(i) { teach(mut b, mut session.fonts, board.INTERFACE + c) } }
             } else if wanted == .Rename {
@@ -769,6 +800,8 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             b.key(0x50u64, false, false)
             if left { take_shot(hwnd, mut b, home.dir) }
         }
+        // Called off, or another board took its place.
+        if session.film.is_some() && !b.filming() { end_film(mut session) }
         read_photos(mut b)
         if running && words_busy(session.words) && !b.finding() { stop_words(mut session.words, home.dir) }
         // A blank board has room for an old one, once the first moments have passed.
@@ -820,6 +853,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             let _ = lyne.win.Sys.set_cursor(cursors[want])
         }
     }
+    end_film(mut session)
     // The window is already gone, so nobody waits for this last save.
     if home.safe && (b.edits != kept || place != kept_place) {
         let saved = false

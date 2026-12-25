@@ -1,0 +1,185 @@
+/// Saves a replay as an MP4 video, with the encoder that comes with Windows. Nothing here is loaded
+/// before the first video.
+namespace lyne.film
+
+/// A video being written, one picture at a time, to a file that only gets its name once it is whole.
+pub struct Film {
+    path: str
+    priv room: u64
+    priv writer: u64
+    priv stream: u64
+    priv make_sample: u64
+    priv make_buffer: u64
+    priv finish: u64
+    priv at: u64 = 0
+    priv px: Vec<u32>
+    priv out: Vec<u8>
+}
+
+priv const WIDE: u64 = 1920
+priv const TALL: u64 = 1080
+priv const EACH_SECOND: u64 = 30
+
+/// The numbers Windows knows these by: MF_MT_MAJOR_TYPE and so on.
+priv const MAJOR: [u64; 2] = [0x4687F8C948EBA18E, 0x8F6AF9C9740A11BF]
+priv const MINOR: [u64; 2] = [0x471442E8F7E34C9A, 0xE5352CD729CB4BB7]
+priv const SIZE: [u64; 2] = [0x4012D6B21652C33D, 0x7DA34908037234B8]
+priv const RATE: [u64; 2] = [0x4E443D2CC459A2E8, 0xB07B6C15E5FE32B1]
+priv const ASPECT: [u64; 2] = [0x40278D0AC6376A1E, 0xB69BD30A9A6D45BE]
+priv const INTERLACE: [u64; 2] = [0x4806E676E2724BB8, 0xCD4CB4EFD6A8B2B4]
+priv const BITS: [u64; 2] = [0x4D9EFB0D20332624, 0x2E106C78F6CB0DBD]
+priv const MATRIX: [u64; 2] = [0x4D252C753E23D450, 0x2723D17016B90EA0]
+priv const RANGE: [u64; 2] = [0x4071B956C21B8EE5, 0x11AB5CDF5E32AF8D]
+priv const PRIMARIES: [u64; 2] = [0x4EE00740DBFBE4D7, 0x3519E2B00A859281]
+priv const TRANSFER: [u64; 2] = [0x4935BE5C5FB0FCE9, 0x93ED8E8F83EC11A8]
+priv const PROFILE: [u64; 2] = [0x4E0B2D5CAD76A80B, 0x36701320E56475B3]
+priv const VIDEO: [u64; 2] = [0x0010000073646976, 0x719B3800AA000080]
+priv const H264: [u64; 2] = [0x0010000034363248, 0x719B3800AA000080]
+priv const NV12: [u64; 2] = [0x001000003231564E, 0x719B3800AA000080]
+
+/// Writes a GUID to the 16 bytes at `at`, and returns where they are.
+priv fn guid(at: u64, id: [u64; 2]) -> u64 needs { std.Unsafe } {
+    let to = std.ffi.MutPtr.from_raw<u64>(at)
+    to.write_at(0u64, id[0])
+    to.write_at(1u64, id[1])
+    at
+}
+
+/// A description of 1080p video of the kind `kind`.
+priv fn description(room: u64, make: u64, ids: u64, kind: [u64; 2]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    lyne.com.set_cell(room, lyne.com.OUT, 0u64)
+    if !lyne.com.fine(lyne.com.call(room, make, [room + lyne.com.OUT])) { return 0u64 }
+    let d = lyne.com.cell(room, lyne.com.OUT)
+    let _ = lyne.com.ask(room, d, 24u64, [guid(ids, MAJOR), guid(ids + 16u64, VIDEO)])
+    let _ = lyne.com.ask(room, d, 24u64, [guid(ids, MINOR), guid(ids + 16u64, kind)])
+    // Two numbers in one: width and height, pictures and seconds, and the shape of a pixel.
+    let _ = lyne.com.ask(room, d, 22u64, [guid(ids, SIZE), (WIDE << 32u64) | TALL])
+    let _ = lyne.com.ask(room, d, 22u64, [guid(ids, RATE), (EACH_SECOND << 32u64) | 1u64])
+    let _ = lyne.com.ask(room, d, 22u64, [guid(ids, ASPECT), (1u64 << 32u64) | 1u64])
+    // Whole pictures, with the colours of high definition television, which every player expects.
+    for (id, v) in [(INTERLACE, 2u64), (MATRIX, 1u64), (RANGE, 2u64), (PRIMARIES, 2u64), (TRANSFER, 5u64)] { let _ = lyne.com.ask(room, d, 21u64, [guid(ids, id), v]) }
+    d
+}
+
+priv fn unfinished(path: str) -> str { "${path[0u64..path.len() - 4u64]}.unfinished.mp4" }
+
+/// Starts the video `path`, which ends in ".mp4". `.None` if this PC can't make one there.
+pub fn begin(path: str) -> Option<Film> needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe } {
+    let _ = lyne.codec.Codec.start(0u64, 2u32)
+    let start = lyne.com.function("mfplat.dll", "MFStartup")
+    let finish = lyne.com.function("mfplat.dll", "MFShutdown")
+    let make_kind = lyne.com.function("mfplat.dll", "MFCreateMediaType")
+    let make_sample = lyne.com.function("mfplat.dll", "MFCreateSample")
+    let make_buffer = lyne.com.function("mfplat.dll", "MFCreateMemoryBuffer")
+    let make_writer = lyne.com.function("mfreadwrite.dll", "MFCreateSinkWriterFromURL")
+    for f in [start, finish, make_kind, make_sample, make_buffer, make_writer] { if f == 0u64 { return .None } }
+    let room = lyne.com.make_room(0u64)
+    if !lyne.com.fine(lyne.com.call(room, start, [0x20070u64, 0u64])) { return .None }
+    let ids = lyne.win.Sys.alloc(0x40u32, 32u64)
+    let wide = lyne.wide(unfinished(path))
+    lyne.com.set_cell(room, lyne.com.OUT, 0u64)
+    let writer = if lyne.com.fine(lyne.com.call(room, make_writer, [wide, 0u64, 0u64, room + lyne.com.OUT])) { lyne.com.cell(room, lyne.com.OUT) } else { 0u64 }
+    let _ = lyne.win.Sys.free(wide)
+    let to = description(room, make_kind, ids, H264)
+    let _ = lyne.com.ask(room, to, 21u64, [guid(ids, BITS), 8000000u64])
+    let _ = lyne.com.ask(room, to, 21u64, [guid(ids, PROFILE), 100u64])
+    let from = description(room, make_kind, ids, NV12)
+    lyne.com.set_cell(room, lyne.com.OUT, 0u64)
+    let ok = to != 0u64 && from != 0u64 && lyne.com.ask(room, writer, 3u64, [to, room + lyne.com.OUT])
+    let stream = lyne.com.cell(room, lyne.com.OUT) & 0xFFFFFFFFu64
+    ok = ok && lyne.com.ask(room, writer, 4u64, [stream, from, 0u64]) && lyne.com.ask(room, writer, 5u64, [])
+    lyne.com.let_go(room, to)
+    lyne.com.let_go(room, from)
+    let _ = lyne.win.Sys.free(ids)
+    let f = Film { path: path.clone(), room, writer, stream, make_sample, make_buffer, finish, px: Vec.filled<u32>(WIDE * TALL, 0u32), out: Vec.filled<u8>(WIDE * TALL * 3u64 / 2u64, 0u8) }
+    if !ok {
+        drop_film(move f)
+        return .None
+    }
+    .Some(f)
+}
+
+/// The colours the way video keeps them: how bright each pixel is, then for every four of them
+/// together how blue and how red.
+priv fn convert(px: Vec<u32>, mut out: Vec<u8>) needs { std.tasks.Tasks } {
+    let bright: [u8] = out.slice_mut(0u64, WIDE * TALL)
+    std.tasks.par_for_chunks_mut(mut bright, WIDE * 36u64) { i, mut part =>
+        let from = i * WIDE * 36u64
+        for j in 0..part.len() {
+            let c = px[from + j]
+            part[j] = ((4224u32 + 47u32 * ((c >> 16u32) & 0xFFu32) + 157u32 * ((c >> 8u32) & 0xFFu32) + 16u32 * (c & 0xFFu32)) >> 8u32).to_u8()
+        }
+    }
+    let tint: [u8] = out.slice_mut(WIDE * TALL, out.len())
+    std.tasks.par_for_chunks_mut(mut tint, WIDE * 18u64) { i, mut part =>
+        for j in 0..part.len() / 2u64 {
+            let at = (i * 18u64 + j * 2u64 / WIDE) * 2u64 * WIDE + (j * 2u64) % WIDE
+            let r = 0i32
+            let g = 0i32
+            let b = 0i32
+            for c in [px[at], px[at + 1u64], px[at + WIDE], px[at + WIDE + 1u64]] {
+                r += ((c >> 16u32) & 0xFFu32).to_i32()
+                g += ((c >> 8u32) & 0xFFu32).to_i32()
+                b += (c & 0xFFu32).to_i32()
+            }
+            part[j * 2u64] = ((131584i32 - 26i32 * r - 86i32 * g + 112i32 * b) >> 10i32).to_u8()
+            part[j * 2u64 + 1u64] = ((131584i32 + 112i32 * r - 102i32 * g - 10i32 * b) >> 10i32).to_u8()
+        }
+    }
+}
+
+/// How one more picture went.
+@derive(Copy, Eq, Show)
+pub enum Went { On, Done, Wrong }
+
+/// Draws and writes the next picture.
+pub fn step(mut f: Film, mut b: board.Board) -> Went needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+    let ms = f.at.to_f32() * 1000.0 / EACH_SECOND.to_f32()
+    if ms > b.film_length() { return .Done }
+    b.film_frame(ms, WIDE, TALL, mut f.px)
+    convert(f.px, mut f.out)
+    let size = f.out.len()
+    let room = f.room
+    lyne.com.set_cell(room, lyne.com.OUT, 0u64)
+    let _ = lyne.com.call(room, f.make_buffer, [size, room + lyne.com.OUT])
+    let buffer = lyne.com.cell(room, lyne.com.OUT)
+    lyne.com.set_cell(room, lyne.com.OUT, 0u64)
+    let _ = lyne.com.call(room, f.make_sample, [room + lyne.com.OUT])
+    let sample = lyne.com.cell(room, lyne.com.OUT)
+    lyne.com.set_cell(room, lyne.com.OUT, 0u64)
+    let ok = sample != 0u64 && lyne.com.ask(room, buffer, 3u64, [room + lyne.com.OUT, 0u64, 0u64])
+    let at = lyne.com.cell(room, lyne.com.OUT)
+    if ok && at != 0u64 {
+        lyne.win.Sys.move_bytes(at, f.out, size)
+        // In units of 100 nanoseconds.
+        let from = f.at * 10000000u64 / EACH_SECOND
+        let till = (f.at + 1u64) * 10000000u64 / EACH_SECOND
+        ok = lyne.com.ask(room, buffer, 4u64, []) && lyne.com.ask(room, buffer, 6u64, [size]) && lyne.com.ask(room, sample, 42u64, [buffer]) && lyne.com.ask(room, sample, 36u64, [from]) && lyne.com.ask(room, sample, 38u64, [till - from]) && lyne.com.ask(room, f.writer, 6u64, [f.stream, sample])
+    }
+    lyne.com.let_go(room, sample)
+    lyne.com.let_go(room, buffer)
+    f.at += 1u64
+    if ok { .On } else { .Wrong }
+}
+
+priv fn close(f: Film) needs { lyne.win.Sys, std.Unsafe } {
+    lyne.com.let_go(f.room, f.writer)
+    let _ = lyne.com.call(f.room, f.finish, [])
+    let _ = lyne.win.Sys.free(f.room)
+}
+
+/// Completes the video and gives it its name. Returns whether that worked.
+pub fn finish(move f: Film) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    let ok = lyne.com.ask(f.room, f.writer, 11u64, [])
+    close(f)
+    let part = unfinished(f.path)
+    if ok { ok = lyne.win.Sys.replace(lyne.wide(part), lyne.wide(f.path), 1u32) != 0i32 }
+    if !ok { let _ = lyne.win.Sys.remove(lyne.wide(part)) }
+    ok
+}
+
+/// Gives up on it, leaving nothing behind.
+pub fn drop_film(move f: Film) needs { lyne.win.Sys, std.Unsafe } {
+    close(f)
+    let _ = lyne.win.Sys.remove(lyne.wide(unfinished(f.path)))
+}

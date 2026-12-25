@@ -1,0 +1,67 @@
+/// Calling parts of Windows that are only found while running: functions of libraries loaded late,
+/// and COM objects. `room` is a block of memory for the values of a call and for what comes back.
+namespace lyne.com
+
+/// Where `room` keeps what a call returns, and numbers and pointers a function hands out.
+pub const RESULT: u64 = 512
+pub const OUT: u64 = 544
+pub const OUT_TWO: u64 = 552
+pub const IID: u64 = 560
+pub const ROOM: u64 = 640
+
+pub fn cell(room: u64, at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(room + at).read() }
+pub fn set_cell(room: u64, at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(room + at).write(v) }
+
+/// Calls the function at `at`, or that far into the table of `this`, with up to eight whole numbers.
+pub fn invoke(room: u64, this: u64, at: u64, values: [u64]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let words = std.ffi.MutPtr.from_raw<u64>(room)
+    let kinds = std.ffi.MutPtr.from_raw<u16>(room + 448u64)
+    for i in 0..values.len() {
+        // A VARIANT of 64 bits, where each is, and its kind once more.
+        words.write_at(i * 3u64, 20u64)
+        words.write_at(i * 3u64 + 1u64, values[i])
+        words.write_at(40u64 + i, room + i * 24u64)
+        kinds.write_at(i, 20u16)
+    }
+    set_cell(room, RESULT + 8u64, 0u64)
+    if lyne.win.Sys.invoke(this, at, 4u32, 20u16, values.len().to_u32(), room + 448u64, room + 320u64, room + RESULT) < 0i32 { return 0x80004005u64 }
+    cell(room, RESULT + 8u64)
+}
+
+/// Whether what a function of Windows returned means that it worked.
+pub fn fine(code: u64) -> bool { (code & 0x80000000u64) == 0u64 }
+
+pub fn call(room: u64, function: u64, values: [u64]) -> u64 needs { lyne.win.Sys, std.Unsafe } { invoke(room, 0u64, function, values) }
+
+/// Calls the function numbered `slot` of a COM object.
+pub fn ask(room: u64, object: u64, slot: u64, values: [u64]) -> bool needs { lyne.win.Sys, std.Unsafe } { object != 0u64 && fine(invoke(room, object, slot * 8u64, values)) }
+
+/// The same for a function whose last value is where it puts its answer. 0 if it failed.
+pub fn get(room: u64, object: u64, slot: u64, values: [u64]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let all = values.to_vec()
+    all.push(room + OUT)
+    set_cell(room, OUT, 0u64)
+    if ask(room, object, slot, all) { cell(room, OUT) } else { 0u64 }
+}
+
+pub fn let_go(room: u64, object: u64) needs { lyne.win.Sys, std.Unsafe } { if object != 0u64 { let _ = ask(room, object, 2u64, []) } }
+
+/// The same object as another of its interfaces, which `iid` names.
+pub fn as_kind(room: u64, object: u64, iid: [u64; 2]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    set_cell(room, IID, iid[0])
+    set_cell(room, IID + 8u64, iid[1])
+    get(room, object, 0u64, [room + IID])
+}
+
+pub fn function(library: str, name: str) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let wide = lyne.wide(library)
+    let module = lyne.win.Sys.load(wide)
+    let _ = lyne.win.Sys.free(wide)
+    if module == 0u64 { return 0u64 }
+    let bytes: Vec<u8> = std.bytes.of_str(name)
+    bytes.push(0u8)
+    lyne.win.Sys.address(module, bytes)
+}
+
+/// `room`, or a new one if there is none yet.
+pub fn make_room(room: u64) -> u64 needs { lyne.win.Sys } { if room == 0u64 { lyne.win.Sys.alloc(0x40u32, ROOM) } else { room } }

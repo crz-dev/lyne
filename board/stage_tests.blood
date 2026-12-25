@@ -1,0 +1,196 @@
+namespace board
+
+/// Two frames, one with a box and one with a pen stroke.
+priv fn talk() -> Board {
+    let b = framed_board()
+    draw(mut b, .Pen, at(700.0, 500.0), at(780.0, 560.0))
+    draw(mut b, .Frame, at(640.0, 440.0), at(900.0, 600.0))
+    b.key(0x1Bu64, false, false)
+    b.key(0x1Bu64, false, false)
+    b
+}
+
+/// Lets a slide arrive, or a replay end.
+priv fn settle_stage(mut b: Board, mut px: Vec<u32>) needs { std.tasks.Tasks } {
+    for _ in 0..600u64 {
+        if !b.gliding() { return }
+        b.step(50.0)
+        assert stale(mut b, mut px) == 0u64
+    }
+    assert false
+}
+
+test "frames are shown one by one, and the board is as before afterwards" {
+    provide { std.tasks.PoolTasks } {
+        let b = talk()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        assert stale(mut b, mut px) == 0u64
+        let (before, cam, zoom, edits) = (drawn(b), b.cam, b.zoom, b.edits)
+        b.key(0x74u64, false, false)
+        assert b.presenting() && b.tool == .Laser && b.stage.at == 0u64 && stale(mut b, mut px) == 0u64
+        // The frame fills the window as far as its shape allows, in the middle of it.
+        let a = screen_area(b, box_of(b.shapes[2]))
+        assert a.x0 >= -0.5 && a.y0 >= -0.5 && a.x1 <= b.w + 0.5 && a.y1 <= b.h + 0.5
+        assert (a.x1 - a.x0 - b.w).abs() < 1.0 || (a.y1 - a.y0 - b.h).abs() < 1.0
+        assert near(a.x0 + a.x1, b.w) && near(a.y0 + a.y1, b.h)
+        // What is saved meanwhile is the board, not the show.
+        assert resting_view(b).0.x == cam.x && resting_view(b).1 == zoom && resting_tool(b) != .Laser
+        b.key(0x20u64, false, false)
+        assert b.stage.at == 1u64 && !b.stage.hint
+        settle_stage(mut b, mut px)
+        // There is nothing after the last one, or before the first.
+        b.key(0x27u64, false, false)
+        assert b.stage.at == 1u64
+        b.key(0x25u64, false, false)
+        settle_stage(mut b, mut px)
+        b.key(0x25u64, false, false)
+        assert b.stage.at == 0u64
+        // A click goes on, a drag only points.
+        click(mut b, at(400.0, 300.0))
+        assert b.stage.at == 1u64
+        settle_stage(mut b, mut px)
+        drag(mut b, at(300.0, 300.0), at(500.0, 380.0))
+        assert b.stage.at == 1u64 && b.shapes.len() == 5u64
+        b.key(0x24u64, false, false)
+        settle_stage(mut b, mut px)
+        assert b.stage.at == 0u64
+        b.key(0x1Bu64, false, false)
+        assert !b.presenting() && b.cam.x == cam.x && b.zoom == zoom && b.edits == edits && stale(mut b, mut px) == 0u64
+        let after = drawn(b)
+        assert after.len() == before.len()
+        for i in 0..after.len() { assert after[i] == before[i] }
+    }
+}
+
+test "what is drawn during a show stays, and undo stops where the show began" {
+    provide { std.tasks.PoolTasks } {
+        let b = talk()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        let n = b.shapes.len()
+        b.key(0x74u64, false, false)
+        b.key(0x50u64, false, false)
+        drag(mut b, at(300.0, 300.0), at(500.0, 380.0))
+        assert b.shapes.len() == n + 1u64 && b.stage.at == 0u64 && stale(mut b, mut px) == 0u64
+        b.key(0x5Au64, true, false)
+        assert b.shapes.len() == n
+        b.key(0x5Au64, true, false)
+        assert b.shapes.len() == n
+        drag(mut b, at(300.0, 300.0), at(500.0, 380.0))
+        // Keys for tools that have no place here do nothing.
+        for code in [0x52u64, 0x54, 0x46, 0x2E, 0x45] { b.key(code, false, false) }
+        b.key(0x74u64, false, false)
+        assert !b.presenting() && b.shapes.len() == n + 1u64 && stale(mut b, mut px) == 0u64
+        // Without frames all of the board is the only slide. An empty one has nothing to show.
+        let c = fresh()
+        c.key(0x74u64, false, false)
+        assert !c.presenting()
+        draw(mut c, .Rect, at(260.0, 220.0), at(360.0, 300.0))
+        c.key(0x74u64, false, false)
+        assert c.presenting() && slides(c).len() == 1u64
+    }
+}
+
+test "a replay draws everything anew, in order, and ends with the whole drawing" {
+    provide { std.tasks.PoolTasks } {
+        let b = talk()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        let (cam, zoom, edits) = (b.cam, b.zoom, b.edits)
+        press(mut b, REPLAY)
+        assert b.playing() && b.gliding() && drawn_part(b, 0u64) == 0.0
+        let last: f32 = -1.0
+        for i in 0..b.shapes.len() {
+            assert b.stage.parts[i].from > last && b.stage.parts[i].till > b.stage.parts[i].from
+            last = b.stage.parts[i].from
+        }
+        settle_stage(mut b, mut px)
+        assert !b.playing()
+        for i in 0..b.shapes.len() { assert drawn_part(b, i) == 1.0 }
+        // Once more, then back.
+        b.key(0x20u64, false, false)
+        assert b.playing() && b.stage.now == 0.0
+        assert stale(mut b, mut px) == 0u64
+        b.key(0x1Bu64, false, false)
+        assert !b.gliding() && b.cam.x == cam.x && b.zoom == zoom && b.edits == edits && stale(mut b, mut px) == 0u64
+    }
+}
+
+test "a long drawing is replayed faster, and a picked part alone" {
+    let b = fresh()
+    for i in 0..60u64 { draw(mut b, .Pen, at(100.0, 80.0 + i.to_f32() * 7.0), at(800.0, 90.0 + i.to_f32() * 7.0)) }
+    start_replay(mut b)
+    assert b.stage.whole <= MOST_REPLAY + 1.0 && b.stage.parts[59].till <= MOST_REPLAY + 1.0
+    b.leave_stage()
+    b.shapes[3].on = true
+    start_replay(mut b)
+    assert b.stage.whole < 3000.0 && b.stage.parts[3].from == 0.0 && b.stage.parts[4].from > 1.0e8
+}
+
+test "half a line is half as long" {
+    let path: Vec<Node> = [Node { x: 0.0, y: 0.0, r: 1.0 }, Node { x: 10.0, y: 0.0, r: 1.0 }, Node { x: 10.0, y: 30.0, r: 1.0 }].to_vec()
+    assert near(length_of(path), 40.0)
+    for part in [0.1f32, 0.25, 0.5, 0.9, 1.0] { assert near(length_of(cut(path, part)), 40.0 * part) }
+}
+
+test "every picture of a video is made, and the window's own view stays" {
+    provide { std.tasks.PoolTasks } {
+        let b = talk()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        press(mut b, REPLAY)
+        press(mut b, FILM)
+        assert b.wanted == .Film && !b.filming()
+        b.film_start()
+        assert b.filming() && !b.playing()
+        let film = Vec.filled<u32>(57600u64, 0u32)
+        let (cam, zoom) = (b.cam, b.zoom)
+        b.film_frame(0.0, 320u64, 180u64, mut film)
+        let paper = film[0]
+        for c in film { assert c == paper }
+        let end = b.film_length()
+        b.film_frame(end, 320u64, 180u64, mut film)
+        let marks = 0u64
+        for c in film { if c != paper { marks += 1u64 } }
+        assert marks > 300u64 && b.cam.x == cam.x && b.zoom == zoom && near(b.w, 1000.0) && near(b.k, 1.0)
+        assert stale(mut b, mut px) == 0u64
+        // Esc calls off the video first, then the replay.
+        b.key(0x1Bu64, false, false)
+        assert !b.filming() && b.stage.mode == .Replay
+        b.key(0x1Bu64, false, false)
+        assert b.stage.mode == .Board
+    }
+}
+
+test "the glass shows only what is drawn, and lets the mouse through when asked" {
+    provide { std.tasks.PoolTasks } {
+        let b = glass(1.0, false)
+        b.resize(1000.0, 640.0)
+        let n = 640000u64
+        let out = Vec.filled<u32>(n, 7u32)
+        let black = Vec.filled<u32>(n, 0u32)
+        let white = Vec.filled<u32>(n, 0u32)
+        assert b.paint_glass(mut out, mut black, mut white).len() > 0u64
+        let spot = 300u64 * 1000u64 + 500u64
+        assert out[spot] == 0x01000000u32
+        b.key(0x50u64, false, false)
+        drag(mut b, at(420.0, 300.0), at(600.0, 300.0))
+        let _ = b.paint_glass(mut out, mut black, mut white)
+        // In the middle of the line it is solid, and never brighter than its alpha allows.
+        assert (out[spot] >> 24u32) > 250u32
+        for c in out { assert ((c >> 16u32) & 0xFFu32) <= (c >> 24u32) && ((c >> 8u32) & 0xFFu32) <= (c >> 24u32) && (c & 0xFFu32) <= (c >> 24u32) }
+        // Now programs below get the mouse, but not through a drawing or the bar.
+        b.key(0x56u64, false, false)
+        let _ = b.paint_glass(mut out, mut black, mut white)
+        assert out[400u64 * 1000u64 + 500u64] == 0u32 && (out[spot] >> 24u32) > 250u32
+        b.bare()
+        let _ = b.paint_glass(mut out, mut black, mut white)
+        let marked = 0u64
+        for i in 0..200000u64 { if out[i] != 0u32 { marked += 1u64 } }
+        assert marked == 0u64
+        let c = glass(1.0, false)
+        c.resize(1000.0, 640.0)
+        c.key(0x53u64, true, false)
+        assert c.wanted == .KeepGlass
+        c.wanted = .Nothing
+        c.key(0x1Bu64, false, false)
+        assert c.wanted == .Done
+    }
+}

@@ -811,6 +811,7 @@ priv fn write_at(mut b: Board, at: Pt) {
     let last = b.shapes.len() - 1u64
     touch_at(mut b, last)
     touch_bars(mut b)
+    if b.stage.mode == .Glass { b.stage.tool = b.tool }
     b.tool = .Select
     touch_bars(mut b)
 }
@@ -828,6 +829,7 @@ priv fn edit_text(mut b: Board, i: u64) {
     b.anchor = 0u64
     b.caret = b.shapes[i].text.len()
     touch_bars(mut b)
+    if b.stage.mode == .Glass { b.stage.tool = b.tool }
     b.tool = .Select
     touch_at(mut b, i)
     touch_bars(mut b)
@@ -837,6 +839,7 @@ priv fn stop_typing(mut b: Board) {
     let .Some(i) = find(b, b.editing) else { return }
     touch_at(mut b, i)
     b.editing = 0u32
+    if b.stage.mode == .Glass { b.tool = b.stage.tool }
     touch_bars(mut b)
     let blank = b.shapes[i].text.len() == 0u64
     // A frame keeps its old name rather than none.
@@ -860,6 +863,7 @@ priv fn stop_typing(mut b: Board) {
     } else {
         settle_changes(mut b)
     }
+    if b.stage.mode == .Glass { touch_bars(mut b); return }
     b.shapes[i].on = true
     touch_picked(mut b)
     touch_bars(mut b)

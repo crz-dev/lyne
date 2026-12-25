@@ -20,8 +20,19 @@ priv fn is_stock(kind: Kind) -> bool { kind == .Rect || kind == .Ellipse || kind
 
 /// The rows of a list, from top to bottom.
 priv fn rows(b: Board) -> Vec<u64> {
-    if b.sheet == .Main { return if b.frame_count() > 1u64 { [NEW, BOARDS, OPEN, SAVE, EXPORT, EXPORT_FRAMES, GAP, GRID, THEME, GAP, KEYS].to_vec() } else { [NEW, BOARDS, OPEN, SAVE, EXPORT, GAP, GRID, THEME, GAP, KEYS].to_vec() } }
-    if b.sheet == .Tools { return [10u64, FRAME, PHOTO, SNIP, LIBRARY, LASER_TOOL, HAND].to_vec() }
+    if b.sheet == .Main {
+        let ids: Vec<u64> = [NEW, BOARDS, OPEN, SAVE, EXPORT].to_vec()
+        if b.frame_count() > 1u64 { ids.push(EXPORT_FRAMES) }
+        ids.push(GAP)
+        if b.shapes.len() > 0u64 {
+            if b.frame_count() > 0u64 { ids.push(PRESENT) }
+            ids.push(REPLAY)
+            ids.push(GAP)
+        }
+        for id in [GRID, THEME, GAP, KEYS] { ids.push(id) }
+        return ids
+    }
+    if b.sheet == .Tools { return [10u64, FRAME, PHOTO, SNIP, GLASS, LIBRARY, LASER_TOOL, HAND].to_vec() }
     if b.sheet == .Card { return [OPEN_CARD, RENAME, GAP, DISCARD].to_vec() }
     if b.sheet != .Actions { return [] }
     if b.editing != 0u32 { return [CUT, COPY, PASTE].to_vec() }
@@ -224,6 +235,8 @@ priv fn close_sheet(mut b: Board) {
 /// The right mouse button: what can be done with the shape there, or with the board.
 pub fn Board.context(mut b: Board, p: Pt) {
     if b.finder.open { finder_context(mut b, p); return }
+    if b.stage.mode == .Show && b.stage.way >= 1.0 { turn_slide(mut b, false) }
+    if b.stage.mode != .Board { return }
     if b.drag != .None { return }
     hide_tip(mut b)
     let on_bar = hit(b, p) != 0u64
@@ -345,7 +358,7 @@ priv fn caps_width(b: Board, keys: str) -> f32 {
     w - 5.0
 }
 
-priv const TOOL_KEYS: [(str, str); 13] = [("Select", "V"), ("Pen, marker", "P M"), ("Shapes", "S"), ("Rectangle, ellipse, diamond", "R O D"), ("Arrow, line", "A L"), ("Text", "T"), ("Post-it", "N"), ("Picture", "I"), ("Crop a picture", "C"), ("Frame", "F"), ("Your library", "B"), ("Eraser, laser pointer", "E K"), ("Move around", "H")]
+priv const TOOL_KEYS: [(str, str); 13] = [("Select", "V"), ("Pen, marker", "P M"), ("Shapes", "S"), ("Rectangle, ellipse, diamond", "R O D"), ("Arrow, line", "A L"), ("Text", "T"), ("Post-it", "N"), ("Picture", "I"), ("Crop a picture", "C"), ("Frame, present frames", "F F5"), ("Your library", "B"), ("Eraser, laser pointer", "E K"), ("Move around", "H")]
 priv const OTHER_KEYS: [(str, str); 13] = [("Move around", "Space -drag"), ("Zoom", "Ctrl -scroll"), ("Show everything", "Shift 1"), ("Undo, redo", "Ctrl Z Y"), ("Copy, paste, duplicate", "Ctrl C V D"), ("Group, lock", "Ctrl G L"), ("Line up edges", "Ctrl Shift -arrows"), ("To front, to back", "] ["), ("Write on a shape or arrow", "Enter"), ("Keep proportions", "Shift -drag"), ("All boards", "Ctrl F"), ("Back from a linked board", "Alt Left"), ("Save as a picture", "Ctrl E")]
 
 priv fn add_keys(b: Board, area: Area, t: Theme, a: Area, mut scene: ink.Scene) {
