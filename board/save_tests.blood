@@ -99,16 +99,21 @@ test "nonsense with a valid checksum is refused without crashing" {
     }
 }
 
-test "boards from before turning existed still open" {
+/// Files of version 3 end without the number of photos; version 2 also lacks each shape's turn.
+test "boards from before turning and before photos still open" {
+    for version in 2..4u32 { old_file(version) }
+}
+
+priv fn old_file(version: u32) {
     let b = small()
     let now = encode(b, PLACE)
     let words = now.len() / 4u64 - 2u64
     // The turn of the only shape comes before its font, two ends, two counts and two letters.
-    let skip = words - 12u64
+    let skip = if version == 2u32 { words - 13u64 } else { words }
     let old = std.bytes.Bytes.new()
-    for i in 0..words {
+    for i in 0..words - 1u64 {
         if i == skip { continue }
-        old.push_u32_le(if i == 1u64 { 2u32 } else { std.bytes.load_u32_le(now.view_of(), i * 4u64) })
+        old.push_u32_le(if i == 1u64 { version } else { std.bytes.load_u32_le(now.view_of(), i * 4u64) })
     }
     let sum = checksum(old.view_of(), old.len())
     old.push_u64_le(sum)

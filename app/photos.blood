@@ -1,0 +1,160 @@
+/// Getting photos onto the board: from a file, by pasting, or by dropping files on the window.
+namespace lyne
+
+/// The biggest photo file taken in. The whole board is written each time it is saved.
+priv const MOST_BYTES: u64 = 40000000
+
+priv fn has_ending(path: str, ending: str) -> bool { path.len() > ending.len() && has(path, path.len() - ending.len(), ending) }
+
+priv fn is_board(path: str) -> bool { has_ending(path, ".lyne") || has_ending(path, ".excalidraw") }
+
+/// Reads the pixels of photos that came with a board. This happens once the window is up, as it
+/// can take a moment.
+priv fn read_photos(mut b: board.Board) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe } {
+    while b.unread() is .Some(i) {
+        if lyne.codec.read(b.photo_file(i)) is .Some(p) {
+            let (px, w, h) = (p.pixels.clone(), p.w, p.h)
+            b.develop(i, move px, w, h)
+        } else {
+            b.give_up(i)
+        }
+    }
+}
+
+/// Puts the picture in `bytes` on the board. Returns false if it isn't one.
+priv fn add_photo(mut b: board.Board, bytes: Vec<u8>, at: Option<board.Pt>) -> bool needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe } {
+    let .Some(p) = lyne.codec.read(bytes) else { return false }
+    b.add_photo(bytes.clone(), p.pixels.clone(), p.w, p.h, at)
+    true
+}
+
+/// Adds the picture at `path`, or says why not.
+priv fn add_photo_file(hwnd: u64, mut b: board.Board, path: str, at: Option<board.Pt>) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs } {
+    let name = path[name_at(path)..path.len()].clone()
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else {
+        tell(hwnd, "This file couldn't be read:\n\n${name}")
+        return
+    }
+    if bytes.len() > MOST_BYTES {
+        tell(hwnd, "This picture is bigger than 40 MB, which would make the board slow to save:\n\n${name}")
+        return
+    }
+    if !add_photo(mut b, bytes, at) { tell(hwnd, "This isn't a picture Windows can read:\n\n${name}") }
+}
+
+priv fn choose_photo(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs } {
+    let kinds = "Pictures|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.heic;*.avif|All files|*.*|"
+    let .Some(path) = ask_where(hwnd, false, "Add a picture", kinds, "", "", "") else { return }
+    add_photo_file(hwnd, mut b, path, .None)
+}
+
+/// The files in a block of memory that Windows passes around for dropped or copied files, and the
+/// spot they were dropped on. It is DROPFILES, then each path, each ending in NUL.
+priv fn files_in(memory: u64) -> (Vec<str>, board.Pt) needs { lyne.win.Sys, std.Unsafe } {
+    let out: Vec<str> = []
+    let spot = board.Pt {}
+    let at = lyne.win.Sys.lock(memory)
+    if at == 0u64 { return (out, spot) }
+    let head = std.ffi.MutPtr.from_raw<i32>(at)
+    spot = board.Pt { x: head.read_at(1u64).to_f32(), y: head.read_at(2u64).to_f32() }
+    let next = at + head.read_at(0u64).to_u64()
+    // Every program since Windows 95 sends wide characters.
+    if head.read_at(4u64) != 0i32 {
+        while out.len() < 100u64 {
+            let n = wide_length(next)
+            if n == 0u64 { break }
+            out.push(read_wide(next))
+            next += (n + 1u64) * 2u64
+        }
+    }
+    let _ = lyne.win.Sys.unlock(memory)
+    (out, spot)
+}
+
+priv fn add_files(hwnd: u64, mut b: board.Board, mut s: Session, files: Vec<str>, spot: Option<board.Pt>) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs } {
+    // A board replaces the one on screen, so it goes alone.
+    for i in 0..files.len() {
+        if is_board(files[i]) {
+            s.dropped = files[i].clone()
+            return
+        }
+    }
+    let at = spot ?? board.Pt { x: (b.w * 0.5).floor(), y: (b.h * 0.5).floor() }
+    for i in 0..std.num.min(files.len(), 20u64) {
+        let off = i.to_f32() * 28.0 * b.k
+        add_photo_file(hwnd, mut b, files[i], .Some(board.Pt { x: at.x + off, y: at.y + off }))
+    }
+}
+
+priv fn dropped(hwnd: u64, mut b: board.Board, mut s: Session, memory: u64) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs } {
+    let (files, spot) = files_in(memory)
+    let _ = lyne.win.Sys.free(memory)
+    b.settle()
+    let _ = lyne.win.Sys.to_front(hwnd)
+    add_files(hwnd, mut b, mut s, files, .Some(spot))
+}
+
+/// Pastes a picture, or files copied in Explorer. Returns false if the clipboard holds neither.
+priv fn paste_photo(hwnd: u64, mut b: board.Board, mut s: Session) -> bool needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs } {
+    if lyne.win.Sys.open_clipboard(hwnd) == 0i32 { return false }
+    let files: Vec<str> = []
+    // Browsers and many others offer the picture as a PNG file, which keeps it see-through.
+    let bytes = memory_bytes(lyne.win.Sys.get_clipboard(lyne.win.Sys.format(wide("PNG"))))
+    let plain = false
+    if bytes.len() == 0u64 {
+        let list = lyne.win.Sys.get_clipboard(15u32)
+        if list != 0u64 { files = files_in(list).0 }
+        if files.len() == 0u64 {
+            bytes = bitmap_file(memory_bytes(lyne.win.Sys.get_clipboard(8u32)))
+            plain = true
+        }
+    }
+    let _ = lyne.win.Sys.close_clipboard()
+    if files.len() > 0u64 {
+        add_files(hwnd, mut b, mut s, files, .None)
+        return true
+    }
+    if bytes.len() == 0u64 { return false }
+    if plain {
+        // Bitmaps are huge, so keep it as a PNG instead.
+        let .Some(p) = lyne.codec.read(bytes) else { return false }
+        bytes = ink.png(p.pixels, p.w)
+    }
+    add_photo(mut b, bytes, .None)
+}
+
+priv fn memory_bytes(memory: u64) -> Vec<u8> needs { lyne.win.Sys, std.Unsafe } {
+    let out: Vec<u8> = []
+    if memory == 0u64 { return out }
+    let at = lyne.win.Sys.lock(memory)
+    if at == 0u64 { return out }
+    let n = lyne.win.Sys.memory_size(memory)
+    // Even an 8K screen fits.
+    if n <= 200000000u64 {
+        out = Vec.with_capacity<u8>(n)
+        let p = std.ffi.MutPtr.from_raw<u8>(at)
+        for i in 0..n { out.push(p.read_at(i)) }
+    }
+    let _ = lyne.win.Sys.unlock(memory)
+    out
+}
+
+/// Turns a bitmap as the clipboard holds it into a BMP file, by adding the file's first 14 bytes.
+priv fn bitmap_file(dib: Vec<u8>) -> Vec<u8> {
+    if dib.len() < 40u64 { return [] }
+    let head = std.bytes.load_u32_le(dib, 0u64).to_u64()
+    let bits = std.bytes.load_u16_le(dib, 14u64).to_u64()
+    let packing = std.bytes.load_u32_le(dib, 16u64)
+    let used = std.bytes.load_u32_le(dib, 32u64).to_u64()
+    if head > dib.len() || used > 256u64 { return [] }
+    let colours = if bits <= 8u64 && used == 0u64 { 1u64 << bits } else { used }
+    let masks = if packing == 3u32 && head == 40u64 { 12u64 } else { 0u64 }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x42u8)
+    out.push_byte(0x4Du8)
+    out.push_u32_le((dib.len() + 14u64).to_u32())
+    out.push_u32_le(0u32)
+    out.push_u32_le((14u64 + head + masks + colours * 4u64).to_u32())
+    out.push_bytes(dib)
+    out.view_of().to_vec()
+}

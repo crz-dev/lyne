@@ -229,7 +229,7 @@ priv fn handle_at(b: Board, p: Pt) -> Drag {
         let thin = 4.0 * b.k
         let on_side = (p.x - f.x0).abs() <= thin || (p.x - f.x1).abs() <= thin || (p.y - f.y0).abs() <= thin || (p.y - f.y1).abs() <= thin
         if edges == 0u32 || !on_side { return .None }
-        if only_picked(b) is .Some(i) && b.shapes[i].kind == .Text { return .None }
+        if only_picked(b) is .Some(i) && b.shapes[i].kind.rigid() { return .None }
     }
     Drag.Size { edges }
 }
@@ -242,6 +242,7 @@ priv fn pick_down(mut b: Board, p: Pt, at: Pt) {
         b.spin = 0.0
         b.drag = handle
         hold(mut b)
+        b.near = neighbours(b)
         return
     }
     if shape_at(b, at, 2u64) is .Some(i) {
@@ -267,6 +268,8 @@ priv fn pick_down(mut b: Board, p: Pt, at: Pt) {
     if b.alt { stamp(mut b, 0.0, 0.0) }
     b.drag = .Move
     hold(mut b)
+    b.frame = picked_box(b)
+    b.near = neighbours(b)
 }
 
 priv fn lasso(b: Board) -> Area { Area { x0: low(b.from.x, b.last.x), y0: low(b.from.y, b.last.y), x1: high(b.from.x, b.last.x), y1: high(b.from.y, b.last.y) } }
@@ -287,7 +290,7 @@ priv fn lasso_to(mut b: Board, at: Pt) {
     for i in 0..b.shapes.len() {
         let s = b.shapes[i]
         let within = s.bounds.x0 >= l.x0 && s.bounds.x1 <= l.x1 && s.bounds.y0 >= l.y0 && s.bounds.y1 <= l.y1
-        if !within && !s.kind.closed() && s.kind != .Text && s.bounds.x1 > l.x0 && s.bounds.x0 < l.x1 && s.bounds.y1 > l.y0 && s.bounds.y0 < l.y1 {
+        if !within && !s.kind.closed() && !s.kind.rigid() && s.bounds.x1 > l.x0 && s.bounds.x0 < l.x1 && s.bounds.y1 > l.y0 && s.bounds.y0 < l.y1 {
             for j in 0..s.path.len() {
                 if inside(l, Pt { x: s.path[j].x, y: s.path[j].y }) {
                     within = true
@@ -307,6 +310,7 @@ priv fn move_to(mut b: Board, at: Pt) {
     let d = Pt { x: at.x - b.from.x, y: at.y - b.from.y }
     // Shift keeps to the longer direction.
     if b.shift { if d.x.abs() > d.y.abs() { d.y = 0.0 } else { d.x = 0.0 } }
+    d = lined_up(mut b, d)
     let by = Pt { x: d.x - b.slid.x, y: d.y - b.slid.y }
     b.slid = d
     shove(mut b, by.x, by.y)
@@ -339,6 +343,7 @@ priv fn nudge(mut b: Board, dx: f32, dy: f32) {
 
 /// Drags `edges` (1 left, 2 right, 4 top, 8 bottom) of the picked shapes' box.
 priv fn size_to(mut b: Board, edges: u32, at: Pt) {
+    let at = edges_lined_up(mut b, edges, at)
     let f = b.frame
     let w = high(f.x1 - f.x0, 0.01)
     let h = high(f.y1 - f.y0, 0.01)
@@ -355,9 +360,9 @@ priv fn size_to(mut b: Board, edges: u32, at: Pt) {
     let count = picked_count(b)
     for i in 0..b.before.len() {
         let s = b.before[i].shape
-        if s.on && (s.kind == .Text || (s.turn != 0.0 && count > 1u64)) { rigid = true }
+        if s.on && (s.kind.rigid() || (s.turn != 0.0 && count > 1u64)) { rigid = true }
     }
-    // Letters cannot be stretched, nor can turned shapes among others: they keep their proportions.
+    // Letters and photos are never stretched, nor can turned shapes among others: they keep their proportions.
     if rigid && !corner { return }
     if corner && (b.shift || rigid) {
         let s = if (sx - 1.0).abs() > (sy - 1.0).abs() { sx } else { sy }
@@ -630,6 +635,7 @@ priv fn restyle(mut b: Board, what: u64, value: u32) {
         for i in 0..b.shapes.len() {
             if !b.shapes[i].on { continue }
             let kind = b.shapes[i].kind
+            if kind == .Image { continue }
             if (what == 1u64 && !kind.closed()) || (what == 3u64 && (kind.inked() || kind == .Text)) { continue }
             b.shapes[i].style = styled(b.shapes[i].style, what, value)
             if what == 2u64 && (kind == .Text || b.shapes[i].text.len() > 0u64) { b.shapes[i].font = font_for(value) }

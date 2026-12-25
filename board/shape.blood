@@ -11,19 +11,22 @@ pub struct Area { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0 }
 
 /// Their order is their number in save files: only add to the end.
 @derive(Copy, Eq, Show)
-pub enum Kind { Pen, Marker, Rect, Ellipse, Diamond, Triangle, Hexagon, Star, Cloud, Cylinder, Bubble, Line, Arrow, Text }
+pub enum Kind { Pen, Marker, Rect, Ellipse, Diamond, Triangle, Hexagon, Star, Cloud, Cylinder, Bubble, Line, Arrow, Text, Image }
 
-priv const KINDS: [Kind; 14] = [Kind.Pen, Kind.Marker, Kind.Rect, Kind.Ellipse, Kind.Diamond, Kind.Triangle, Kind.Hexagon, Kind.Star, Kind.Cloud, Kind.Cylinder, Kind.Bubble, Kind.Line, Kind.Arrow, Kind.Text]
+priv const KINDS: [Kind; 15] = [Kind.Pen, Kind.Marker, Kind.Rect, Kind.Ellipse, Kind.Diamond, Kind.Triangle, Kind.Hexagon, Kind.Star, Kind.Cloud, Kind.Cylinder, Kind.Bubble, Kind.Line, Kind.Arrow, Kind.Text, Kind.Image]
 
 priv fn number(k: Kind) -> u64 {
-    for i in 0..14u64 { if KINDS[i] == k { return i } }
+    for i in 0..15u64 { if KINDS[i] == k { return i } }
     0u64
 }
 
 /// Shapes that surround an area, so they can be filled, labelled and pointed at by arrows.
 pub fn Kind.closed(k: Kind) -> bool {
-    match k { .Pen => false, .Marker => false, .Line => false, .Arrow => false, .Text => false, _ => true }
+    match k { .Pen => false, .Marker => false, .Line => false, .Arrow => false, .Text => false, .Image => false, _ => true }
 }
+
+/// Drawn within a box that can't be stretched one way only.
+pub fn Kind.rigid(k: Kind) -> bool { k == .Text || k == .Image }
 
 pub fn Kind.straight(k: Kind) -> bool { k == .Line || k == .Arrow }
 pub fn Kind.inked(k: Kind) -> bool { k == .Pen || k == .Marker }
@@ -68,6 +71,8 @@ pub struct Shape {
     /// Unicode characters.
     text: Vec<u32> = []
     font: f32 = 26.0
+    /// Which of the board's photos an image shows.
+    photo: u32 = 0
     from: Bind = Bind {}
     to: Bind = Bind {}
     /// Picked for editing, and about to be erased. Neither is saved.
@@ -157,7 +162,7 @@ priv fn touches(s: Shape, p: Pt, slack: f32) -> u64 {
     if !inside(grown(s.bounds, slack), p) { return 0u64 }
     // Letters are kept upright, so look from their side.
     let q = turned(p, middle(box_of(s)), -s.turn)
-    if s.kind == .Text { return if inside(grown(box_of(s), slack), q) { 2u64 } else { 0u64 } }
+    if s.kind.rigid() { return if inside(grown(box_of(s), slack), q) { 2u64 } else { 0u64 } }
     for i in 0..s.path.len() {
         let n = s.path[i]
         let m = if i == 0u64 || n.lift { n } else { s.path[i - 1u64] }

@@ -1,0 +1,236 @@
+/// Lines shapes up while they are moved or sized: with the edges and middles of others, and at the
+/// same distance as others are apart. Everything here is worked out for left and right; up and
+/// down is the same with x and y swapped.
+namespace board
+
+/// A line to show from `a` to `z` on the board. A `gap` is a distance that repeats.
+@derive(Copy)
+priv struct Guide { a: Pt, z: Pt, gap: bool = false }
+
+priv fn flipped(a: Area) -> Area { Area { x0: a.y0, y0: a.x0, x1: a.y1, y1: a.x1 } }
+priv fn flipped_all(v: Vec<Area>) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for i in 0..v.len() { out.push(flipped(v[i])) }
+    out
+}
+
+/// The upright box around a shape as it is turned.
+priv fn upright_box(s: Shape) -> Area {
+    let a = own_box(s)
+    if s.turn == 0.0 { return a }
+    let c = corners(a, s.turn)
+    let out = around(c[0], 0.0)
+    for p in c { out = Area { x0: low(out.x0, p.x), y0: low(out.y0, p.y), x1: high(out.x1, p.x), y1: high(out.y1, p.y) } }
+    out
+}
+
+/// The boxes to line up with: whatever is in view and not being moved. Lines and arrows are left
+/// out, as they mostly run between other shapes.
+priv fn neighbours(b: Board) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let p = b.to_board(Pt {})
+    let q = b.to_board(Pt { x: b.w, y: b.h })
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        if s.on || s.kind.straight() { continue }
+        let a = upright_box(s)
+        if a.x1 > p.x && a.x0 < q.x && a.y1 > p.y && a.y0 < q.y { out.push(a) }
+    }
+    out
+}
+
+/// The boxes beside `a`, from left to right. Only a few are looked at, to stay quick.
+priv fn row_of(a: Area, others: Vec<Area>) -> Vec<Area> {
+    let row: Vec<Area> = []
+    for i in 0..others.len() {
+        let o = others[i]
+        if o.y0 >= a.y1 || o.y1 <= a.y0 { continue }
+        let at = row.len()
+        while at > 0u64 && row[at - 1u64].x0 > o.x0 { at -= 1u64 }
+        let _ = try row.insert(at, o)
+        if row.len() >= 40u64 { break }
+    }
+    row
+}
+
+/// The smaller step of two.
+priv fn nearer(a: f32, b: f32) -> f32 { if b.abs() < a.abs() - 0.01 { b } else { a } }
+
+/// How far to move `a` sideways so it lines up with something within `reach`; 0 if nothing is near.
+priv fn pull(a: Area, others: Vec<Area>, reach: f32) -> f32 {
+    let best = reach + 1.0
+    for i in 0..others.len() {
+        let o = others[i]
+        best = nearer(best, (o.x0 + o.x1 - a.x0 - a.x1) * 0.5)
+        for to in [o.x0, o.x1] {
+            best = nearer(best, to - a.x0)
+            best = nearer(best, to - a.x1)
+        }
+    }
+    let row = row_of(a, others)
+    for i in 1..std.num.max(row.len(), 1u64) {
+        let l = row[i - 1u64]
+        let r = row[i]
+        let gap = r.x0 - l.x1
+        if gap < 1.0 { continue }
+        best = nearer(best, r.x1 + gap - a.x0)
+        best = nearer(best, l.x0 - gap - a.x1)
+        // In the middle between the two.
+        if gap > a.x1 - a.x0 + 2.0 { best = nearer(best, (l.x1 + r.x0 - a.x0 - a.x1) * 0.5) }
+    }
+    if best.abs() <= reach { best } else { 0.0 }
+}
+
+/// How far to move the edge at `x` so it lines up with another box's edge.
+priv fn pull_edge(x: f32, others: Vec<Area>, reach: f32) -> f32 {
+    let best = reach + 1.0
+    for i in 0..others.len() { for to in [others[i].x0, others[i].x1] { best = nearer(best, to - x) } }
+    if best.abs() <= reach { best } else { 0.0 }
+}
+
+priv fn close_to(a: f32, b: f32) -> bool { (a - b).abs() < 0.03 }
+
+/// Finds what `a` is lined up with now.
+priv fn explain(a: Area, others: Vec<Area>, flip: bool, gaps: bool, mut out: Vec<Guide>) {
+    let middles = (a.x0 + a.x1) * 0.5
+    for n in 0..3u64 {
+        let x = match n { 0 => a.x0, 1 => middles, _ => a.x1 }
+        let y0 = a.y0
+        let y1 = a.y1
+        let found = false
+        for i in 0..others.len() {
+            let o = others[i]
+            // With both edges in line, the middle goes without saying.
+            if n == 1u64 && close_to(o.x0, a.x0) && close_to(o.x1, a.x1) { continue }
+            if if n == 1u64 { close_to((o.x0 + o.x1) * 0.5, x) } else { close_to(o.x0, x) || close_to(o.x1, x) } {
+                y0 = low(y0, o.y0)
+                y1 = high(y1, o.y1)
+                found = true
+            }
+        }
+        if found { add_guide(mut out, x, y0, x, y1, flip, false) }
+    }
+    if !gaps { return }
+    let row = row_of(a, others)
+    for i in 1..std.num.max(row.len(), 1u64) {
+        let l = row[i - 1u64]
+        let r = row[i]
+        let gap = r.x0 - l.x1
+        if gap < 1.0 { continue }
+        if close_to(r.x1 + gap, a.x0) {
+            span(l, r, flip, mut out)
+            span(r, a, flip, mut out)
+        }
+        if close_to(l.x0 - gap, a.x1) {
+            span(a, l, flip, mut out)
+            span(l, r, flip, mut out)
+        }
+        if a.x0 - l.x1 > 0.9 && close_to(a.x0 - l.x1, r.x0 - a.x1) {
+            span(l, a, flip, mut out)
+            span(a, r, flip, mut out)
+        }
+    }
+}
+
+/// Shows the distance between two boxes, across the part they both face.
+priv fn span(l: Area, r: Area, flip: bool, mut out: Vec<Guide>) {
+    let y = (high(l.y0, r.y0) + low(l.y1, r.y1)) * 0.5
+    add_guide(mut out, l.x1, y, r.x0, y, flip, true)
+}
+
+priv fn add_guide(mut out: Vec<Guide>, x0: f32, y0: f32, x1: f32, y1: f32, flip: bool, gap: bool) {
+    if out.len() >= 16u64 { return }
+    out.push(if flip { Guide { a: Pt { x: y0, y: x0 }, z: Pt { x: y1, y: x1 }, gap } } else { Guide { a: Pt { x: x0, y: y0 }, z: Pt { x: x1, y: y1 }, gap } })
+}
+
+priv fn touch_guides(mut b: Board) {
+    for i in 0..b.guides.len() {
+        let g = b.guides[i]
+        let p = to_screen(b, g.a)
+        let q = to_screen(b, g.z)
+        touch(mut b, grown(Area { x0: low(p.x, q.x), y0: low(p.y, q.y), x1: high(p.x, q.x), y1: high(p.y, q.y) }, 8.0 * b.k))
+    }
+}
+
+priv fn clear_guides(mut b: Board) {
+    touch_guides(mut b)
+    b.guides.clear()
+}
+
+/// Nudges the move `d` so the picked shapes line up, and shows with what. Ctrl moves freely.
+priv fn lined_up(mut b: Board, d: Pt) -> Pt {
+    clear_guides(mut b)
+    let alone = only_picked(b) is .Some(i) && b.shapes[i].kind.straight()
+    if b.ctrl || alone || b.near.len() == 0u64 { return d }
+    let reach = 6.0 / b.zoom
+    let f = b.frame
+    let a = Area { x0: f.x0 + d.x, y0: f.y0 + d.y, x1: f.x1 + d.x, y1: f.y1 + d.y }
+    let upright = flipped_all(b.near)
+    let to = d
+    // With Shift the move keeps to one direction.
+    if !b.shift || d.x != 0.0 {
+        let by = pull(a, b.near, reach)
+        to.x += by
+        a = Area { x0: a.x0 + by, x1: a.x1 + by, ..a }
+    }
+    if !b.shift || d.y != 0.0 {
+        let by = pull(flipped(a), upright, reach)
+        to.y += by
+        a = Area { y0: a.y0 + by, y1: a.y1 + by, ..a }
+    }
+    explain(a, b.near, false, true, mut b.guides)
+    explain(flipped(a), upright, true, true, mut b.guides)
+    touch_guides(mut b)
+    to
+}
+
+/// The same for the `edges` being dragged to `at`.
+priv fn edges_lined_up(mut b: Board, edges: u32, at: Pt) -> Pt {
+    clear_guides(mut b)
+    if b.ctrl || b.shift || b.near.len() == 0u64 || picked_turn(b) != 0.0 { return at }
+    // What keeps its proportions can't follow both edges.
+    for i in 0..b.before.len() {
+        let s = b.before[i].shape
+        if s.on && (s.kind.rigid() || s.turn != 0.0) { return at }
+    }
+    let reach = 6.0 / b.zoom
+    let f = b.frame
+    let upright = flipped_all(b.near)
+    let to = at
+    let a = f
+    let dx = at.x - b.from.x
+    let dy = at.y - b.from.y
+    if (edges & 3u32) != 0u32 {
+        let x = (if (edges & 1u32) != 0u32 { f.x0 } else { f.x1 }) + dx
+        let by = pull_edge(x, b.near, reach)
+        to.x += by
+        a = if (edges & 1u32) != 0u32 { Area { x0: x + by, ..a } } else { Area { x1: x + by, ..a } }
+    }
+    if (edges & 12u32) != 0u32 {
+        let y = (if (edges & 4u32) != 0u32 { f.y0 } else { f.y1 }) + dy
+        let by = pull_edge(y, upright, reach)
+        to.y += by
+        a = if (edges & 4u32) != 0u32 { Area { y0: y + by, ..a } } else { Area { y1: y + by, ..a } }
+    }
+    if a.x1 - a.x0 < reach || a.y1 - a.y0 < reach { return to }
+    if (edges & 3u32) != 0u32 { explain(a, b.near, false, false, mut b.guides) }
+    if (edges & 12u32) != 0u32 { explain(flipped(a), upright, true, false, mut b.guides) }
+    touch_guides(mut b)
+    to
+}
+
+priv fn add_guides(b: Board, mut scene: ink.Scene) {
+    let k = b.k
+    let ink = 0xFFFF5C8Au32
+    for i in 0..b.guides.len() {
+        let g = b.guides[i]
+        let p = to_screen(b, g.a)
+        let q = to_screen(b, g.z)
+        add_line([p.x, p.y, q.x, q.y], 0.55 * k, ink, 1.0, false, mut scene)
+        if !g.gap { continue }
+        // Small bars across both ends.
+        let ex: f32 = if g.a.y == g.z.y { 0.0 } else { 4.0 * k }
+        let ey: f32 = if g.a.y == g.z.y { 4.0 * k } else { 0.0 }
+        for e in [p, q] { add_line([e.x - ex, e.y - ey, e.x + ex, e.y + ey], 0.55 * k, ink, 1.0, false, mut scene) }
+    }
+}

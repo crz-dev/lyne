@@ -132,16 +132,16 @@ priv fn dress(hwnd: u64, b: board.Board) needs { lyne.win.Sys } {
 
 // ---- Fonts ----
 
-/// Fonts are opened the first time they are needed: handwriting, interface, then a stand-in for
-/// characters the handwriting font lacks.
-priv struct Fonts { dc: [u64; 3] = [0, 0, 0] }
+/// Fonts are opened the first time they are needed: handwriting, interface, then stand-ins for
+/// characters the handwriting font lacks, such as symbols, Chinese, Japanese and Korean.
+priv struct Fonts { dc: [u64; 6] = [0, 0, 0, 0, 0, 0] }
 
 /// The size outlines are read at. Bigger keeps more detail.
 priv const EM: f32 = 1000.0
 
 priv fn font(mut f: Fonts, which: u64) -> u64 needs { lyne.win.Sys, std.Unsafe } {
     if f.dc[which] == 0u64 {
-        let name = match which { 0 => "Segoe Print", 1 => "Segoe UI", _ => "Segoe UI Symbol" }
+        let name = match which { 0 => "Segoe Print", 1 => "Segoe UI", 2 => "Segoe UI Symbol", 3 => "Microsoft YaHei UI", 4 => "Yu Gothic UI", _ => "Malgun Gothic" }
         let dc = lyne.win.Sys.memory_dc(0u64)
         let _ = lyne.win.Sys.select(dc, lyne.win.Sys.font(-(EM.to_i32()), 0i32, 0i32, 0i32, if which == 1u64 { 600i32 } else { 400i32 }, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 0u32, 0u32, wide(name)))
         f.dc[which] = dc
@@ -157,9 +157,15 @@ priv fn teach(mut b: board.Board, mut f: Fonts, code: u32) needs { lyne.win.Sys,
     if c > 0xFFFFu32 { return }
     let which = if interface { 1u64 } else { 0u64 }
     if !interface {
-        let index: [u16; 1] = [0]
-        let _ = lyne.win.Sys.glyph_index(font(mut f, 0u64), [c.to_u16()], 1i32, mut index, 1u32)
-        if index[0] == 0xFFFFu16 { which = 2u64 }
+        which = 2u64
+        for i in [0u64, 2u64, 3u64, 4u64, 5u64] {
+            let index: [u16; 1] = [0]
+            let _ = lyne.win.Sys.glyph_index(font(mut f, i), [c.to_u16()], 1i32, mut index, 1u32)
+            if index[0] != 0xFFFFu16 {
+                which = i
+                break
+            }
+        }
     }
     let raw = Vec.filled<u8>(65536u64, 0u8)
     let m = lyne.win.Metrics {}
@@ -292,7 +298,8 @@ priv fn copy_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Un
 // ---- Input ----
 
 /// What has to be remembered from one message to the next.
-priv struct Session { fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0 }
+/// `dropped` is a board to open that was dropped onto the window, or "".
+priv struct Session { dropped: str = "", fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0 }
 
 /// The signed 16-bit halves Windows packs mouse positions into.
 priv fn half(l: i64, high: bool) -> i32 {
@@ -371,9 +378,10 @@ priv fn pen(hwnd: u64, mut b: board.Board, m: lyne.win.Msg) -> bool needs { lyne
 }
 
 /// Applies one message to the board. Returns whether it was input.
-priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) -> bool needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) -> bool needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs, lyne.codec.Codec } {
     b.shift = held(0x10i32)
     b.alt = held(0x12i32)
+    b.ctrl = held(0x11i32)
     let space = held(0x20i32) && !b.typing()
     match m.kind {
         0x0200 => {
@@ -398,6 +406,8 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
             let delta = half((m.w & 0xFFFFFFFFu64).to_i64(), true).to_f32()
             b.wheel(board.Pt { x: at.x.to_f32(), y: at.y.to_f32() }, delta, (m.w & 4u64) != 0u64, (m.w & 8u64) != 0u64)
         }
+        // Files dropped onto the window.
+        0x0233 => dropped(hwnd, mut b, mut s, m.w)
         0x020E => b.wheel(board.Pt { x: 0.0, y: 0.0 }, -half((m.w & 0xFFFFFFFFu64).to_i64(), true).to_f32(), true, false)
         0x0245 | 0x0246 | 0x0247 => { return pen(hwnd, mut b, m) }
         0x0100 => {
@@ -422,7 +432,7 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
 }
 
 /// Ctrl with C, X or V.
-priv fn clipboard_key(hwnd: u64, mut b: board.Board, mut s: Session, key: u64) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks } {
+priv fn clipboard_key(hwnd: u64, mut b: board.Board, mut s: Session, key: u64) needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, lyne.codec.Codec, std.sys.Fs } {
     if key == 0x56u64 {
         // Shapes copied here win until something else is copied elsewhere.
         if !b.typing() && s.copied_at != 0u32 && s.copied_at == lyne.win.Sys.clipboard_count() {
@@ -430,6 +440,7 @@ priv fn clipboard_key(hwnd: u64, mut b: board.Board, mut s: Session, key: u64) n
             return
         }
         let text = clipboard_text(hwnd)
+        if !b.typing() && text.len() == 0u64 && paste_photo(hwnd, mut b, mut s) { return }
         for i in 0..text.len() { teach(mut b, mut s.fonts, text[i]) }
         if b.typing() { b.type_text(text) } else { b.paste_text(text) }
         return
@@ -484,7 +495,7 @@ priv fn only_one(class: u64, path: str) -> bool needs { lyne.win.Sys, std.Unsafe
     got == 0u32 || got == 0x80u32
 }
 
-priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs, std.sys.Env } {
+priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.Fs, std.sys.Env, lyne.codec.Codec } {
     let _ = lyne.win.Sys.dpi_aware(-4i64)
     let k = lyne.win.Sys.system_dpi().to_f32() / 96.0
     let instance = lyne.win.Sys.module(0u64)
@@ -500,12 +511,14 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     })
     if atom == 0u16 { return 2u8 }
     let anywhere = -2147483648i32
-    let hwnd = lyne.win.Sys.create(0u32, name, name, 0x00CF0000u32, anywhere, anywhere, (1200.0 * k).to_i32(), (780.0 * k).to_i32(), 0u64, 0u64, instance, 0u64)
+    let hwnd = lyne.win.Sys.create(0x10u32, name, name, 0x00CF0000u32, anywhere, anywhere, (1200.0 * k).to_i32(), (780.0 * k).to_i32(), 0u64, 0u64, instance, 0u64)
     if hwnd == 0u64 { return 2u8 }
     // Skip the fade-in animation.
     let _ = lyne.win.Sys.attribute(hwnd, 3u32, 1u32, 4u32)
     let _ = lyne.win.Sys.set_slot(hwnd, PICTURE, lyne.win.Sys.memory_dc(0u64))
-    let (saved, home) = first_board(k, given)
+    // An Excalidraw file is taken in once the window is up.
+    let foreign = has_ending(given, ".excalidraw")
+    let (saved, home) = first_board(k, if foreign { "" } else { given })
     let b = saved.board
     let place = saved.place
     if place.right > place.left && place.bottom > place.top {
@@ -534,8 +547,11 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     // Something went wrong with the last save.
     let failing = false
     name_window(hwnd, home, false)
-    if !given.is_empty() && home.trouble.is_empty() { let _ = remember(home.dir, home.path) }
+    if foreign { session.dropped = given.clone() }
+    if !given.is_empty() && !foreign && home.trouble.is_empty() { let _ = remember(home.dir, home.path) }
     if !home.trouble.is_empty() { tell(hwnd, home.trouble) }
+    // Make sure the loop below runs once for these.
+    if foreign || b.unread().is_some() { let _ = lyne.win.Sys.post(hwnd, 0u32, 0u64, 0i64) }
     let m = lyne.win.Msg {}
     let running = true
     while running {
@@ -580,7 +596,11 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
         }
         let handed = if running && !b.busy() { lyne.win.Sys.set_slot(hwnd, HANDED, 0u64) } else { 0u64 }
-        let path = ""
+        let path = std.mem.replace(mut session.dropped, "")
+        if !path.is_empty() {
+            b.settle()
+            b.wanted = .Open
+        }
         if handed != 0u64 {
             path = read_wide(handed)
             let _ = lyne.win.Sys.free(handed)
@@ -591,7 +611,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             let wanted = b.wanted
             b.wanted = .Nothing
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Picture { save_picture(hwnd, mut b) } else if see_to(hwnd, mut b, mut home, wanted, path, place) {
+            if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
                 // The board on screen and its file agree now.
                 kept = b.edits
                 kept_place = place
@@ -599,6 +619,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
                 name_window(hwnd, home, false)
             }
         }
+        read_photos(mut b)
         // Explain a button once the mouse has rested on it.
         if running && b.tip_due() != (session.resting != 0u64) {
             if session.resting == 0u64 {
@@ -613,7 +634,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
         if running && unsaved && !waiting {
             waiting = true
             // Bigger boards are saved a little less often.
-            let _ = lyne.win.Sys.timer(hwnd, 1u64, (400u64 + std.num.min(b.shapes.len() / 10u64, 2000u64)).to_u32(), 0u64)
+            let _ = lyne.win.Sys.timer(hwnd, 1u64, (400u64 + std.num.min(b.shapes.len() / 10u64 + b.photo_bytes() / 5000u64, 4000u64)).to_u32(), 0u64)
         }
         if running && due && !b.busy() && !b.gliding() {
             if !unsaved || save(home, b, place) {
@@ -653,5 +674,5 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
 }
 
 pub fn main() -> u8 {
-    provide { lyne.win.Sys, std.Unsafe, std.tasks.PoolTasks, std.sys.Host } { run() }
+    provide { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.tasks.PoolTasks, std.sys.Host } { run() }
 }

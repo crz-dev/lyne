@@ -1,0 +1,109 @@
+/// Pictures from files, the clipboard and other programs, read by the decoders Windows has.
+namespace lyne.codec
+
+pub extern service Codec {
+    fn start(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
+    fn factory(version: u32, @ptr mut out: [u64]) -> i32 = "WICCreateImagingFactory_Proxy";
+    fn stream(factory: u64, @ptr mut out: [u64]) -> i32 = "IWICImagingFactory_CreateStream_Proxy";
+    fn fill(stream: u64, @ptr bytes: [u8], size: u32) -> i32 = "IWICStream_InitializeFromMemory_Proxy";
+    fn decoder(factory: u64, stream: u64, vendor: u64, how: u32, @ptr mut out: [u64]) -> i32 = "IWICImagingFactory_CreateDecoderFromStream_Proxy";
+    fn frame(decoder: u64, index: u32, @ptr mut out: [u64]) -> i32 = "IWICBitmapDecoder_GetFrame_Proxy";
+    fn notes(frame: u64, @ptr mut out: [u64]) -> i32 = "IWICBitmapFrameDecode_GetMetadataQueryReader_Proxy";
+    fn note(notes: u64, name: u64, @ptr mut out: [u64]) -> i32 = "IWICMetadataQueryReader_GetMetadataByName_Proxy";
+    fn convert(@ptr format: [u8], source: u64, @ptr mut out: [u64]) -> i32 = "WICConvertBitmapSource";
+    fn size(source: u64, @ptr mut w: [u32], @ptr mut h: [u32]) -> i32 = "IWICBitmapSource_GetSize_Proxy";
+    fn copy(source: u64, area: u64, stride: u32, bytes: u32, @ptr mut out: [u32]) -> i32 = "IWICBitmapSource_CopyPixels_Proxy";
+}
+
+/// A decoded picture: 0xAARRGGBB, with the colours already multiplied by the alpha.
+pub struct Pixels { w: u64, h: u64, pixels: Vec<u32> }
+
+/// Lets go of a COM object: `Release` is third in the table every one starts with.
+priv fn drop_it(object: u64) needs { lyne.win.Sys, std.Unsafe } {
+    if object == 0u64 { return }
+    let table = std.ffi.MutPtr.from_raw<u64>(object).read()
+    let _ = lyne.win.Sys.call(std.ffi.MutPtr.from_raw<u64>(table).read_at(2u64), object, 0u32, 0u64, 0i64)
+}
+
+/// The most pixels a picture is taken in with. Bigger ones are halved until they fit.
+priv const MOST: u64 = 16000000
+
+/// Reads any kind of picture Windows knows, turned the way its camera says. `.None` if it can't.
+pub fn read(bytes: [u8]) -> Option<Pixels> needs { Codec, lyne.win.Sys, std.Unsafe } {
+    if bytes.len() < 8u64 || bytes.len() > 0x7FFFFFFFu64 { return .None }
+    // Harmless if it was done before.
+    let _ = Codec.start(0u64, 2u32)
+    let factory: [u64; 1] = [0]
+    let stream: [u64; 1] = [0]
+    let decoder: [u64; 1] = [0]
+    let frame: [u64; 1] = [0]
+    let source: [u64; 1] = [0]
+    let out: Option<Pixels> = .None
+    // GUID_WICPixelFormat32bppPBGRA.
+    let format: [u8; 16] = [0x24, 0xC3, 0xDD, 0x6F, 0x03, 0x4E, 0xFE, 0x4B, 0xB1, 0x85, 0x3D, 0x77, 0x76, 0x8D, 0xC9, 0x10]
+    if Codec.factory(0x236u32, mut factory) >= 0i32
+        && Codec.stream(factory[0], mut stream) >= 0i32
+        && Codec.fill(stream[0], bytes, bytes.len().to_u32()) >= 0i32
+        && Codec.decoder(factory[0], stream[0], 0u64, 0u32, mut decoder) >= 0i32
+        && Codec.frame(decoder[0], 0u32, mut frame) >= 0i32
+        && Codec.convert(format, frame[0], mut source) >= 0i32 {
+        out = pixels_of(source[0], turn_of(frame[0]))
+    }
+    for object in [source[0], frame[0], decoder[0], stream[0], factory[0]] { drop_it(object) }
+    out
+}
+
+priv fn pixels_of(source: u64, turn: u64) -> Option<Pixels> needs { Codec } {
+    let wide: [u32; 1] = [0]
+    let tall: [u32; 1] = [0]
+    if Codec.size(source, mut wide, mut tall) < 0i32 { return .None }
+    let w = wide[0].to_u64()
+    let h = tall[0].to_u64()
+    // Beyond this Windows can't copy it in one go, and it wouldn't fit in most memories.
+    if w == 0u64 || h == 0u64 || w > 60000u64 || h > 60000u64 || w * h > 250000000u64 { return .None }
+    let px = Vec.filled<u32>(w * h, 0u32)
+    if Codec.copy(source, 0u64, (w * 4u64).to_u32(), (w * h * 4u64).to_u32(), mut px) < 0i32 { return .None }
+    while w * h > MOST {
+        px = ink.halved(px, w, h)
+        w = std.num.max(w / 2u64, 1u64)
+        h = std.num.max(h / 2u64, 1u64)
+    }
+    .Some(upright(move px, w, h, turn))
+}
+
+/// How a camera was held, from 1 to 8 as EXIF numbers it; 1 if the picture doesn't say.
+priv fn turn_of(frame: u64) -> u64 needs { Codec, lyne.win.Sys, std.Unsafe } {
+    let notes: [u64; 1] = [0]
+    if Codec.notes(frame, mut notes) < 0i32 { return 1u64 }
+    // PROPVARIANT: its type, then its value.
+    let value: [u64; 3] = [0, 0, 0]
+    let turn = 1u64
+    let ok = Codec.note(notes[0], lyne.wide("/app1/ifd/{ushort=274}"), mut value) >= 0i32
+    if ok && (value[0] & 0xFFFFu64) == 18u64 { turn = value[1] & 0xFFFFu64 }
+    drop_it(notes[0])
+    if turn >= 1u64 && turn <= 8u64 { turn } else { 1u64 }
+}
+
+/// Undoes the way a camera was held.
+priv fn upright(move px: Vec<u32>, w: u64, h: u64, turn: u64) -> Pixels {
+    if turn == 1u64 { return Pixels { w, h, pixels: px } }
+    let swap = turn >= 5u64
+    let nw = if swap { h } else { w }
+    let nh = if swap { w } else { h }
+    let out = Vec.filled<u32>(w * h, 0u32)
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match turn {
+                2 => (w - 1u64 - x, y)
+                3 => (w - 1u64 - x, h - 1u64 - y)
+                4 => (x, h - 1u64 - y)
+                5 => (y, x)
+                6 => (y, h - 1u64 - x)
+                7 => (w - 1u64 - y, h - 1u64 - x)
+                _ => (w - 1u64 - y, x)
+            }
+            out[y * nw + x] = px[sy * w + sx]
+        }
+    }
+    Pixels { w: nw, h: nh, pixels: out }
+}

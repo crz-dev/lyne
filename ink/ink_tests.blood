@@ -148,3 +148,62 @@ test "a PNG unpacks to the same pixels" {
         }
     }
 }
+
+priv fn noise(w: u64, h: u64) -> Vec<u32> {
+    let px: Vec<u32> = []
+    for i in 0..w * h { px.push(0xFF000000u32 | ((i * 2654435761u64) % 16777216u64).to_u32()) }
+    px
+}
+
+priv fn printed(turn: f32, zoom: f32) -> Scene {
+    let scene = Scene { paper: 0xFF203040u32 }
+    scene.images.push(image_of(noise(300u64, 200u64), 300u64, 200u64))
+    let w = 300.0 * zoom
+    let h = 200.0 * zoom
+    let cos = std.f32.cos(turn)
+    let sin = std.f32.sin(turn)
+    scene.prints.push(Print { image: 0, ux: cos / w, uy: sin / w, u: 0.5 - (250.0 * cos + 200.0 * sin) / w, vx: -sin / h, vy: cos / h, v: 0.5 - (200.0 * cos - 250.0 * sin) / h })
+    scene.under.push(Mark { from: 0, to: 0, ink: 0, print: 1, x0: 0.0, y0: 0.0, x1: 640.0, y1: 480.0 })
+    scene
+}
+
+test "a photo at its own size is copied exactly" {
+    provide { std.tasks.PoolTasks } {
+        let px = Vec.filled<u32>(640u64 * 480u64, 0u32)
+        paint(mut px, 640u64, Block { x0: 0, y0: 0, x1: 640, y1: 480 }, printed(0.0, 1.0))
+        let was = noise(300u64, 200u64)
+        for y in 0..200u64 { for x in 0..300u64 { assert px[(y + 100u64) * 640u64 + x + 100u64] == was[y * 300u64 + x] } }
+        assert px[99u64 * 640u64 + 200u64] == 0xFF203040u32 && px[200u64 * 640u64 + 99u64] == 0xFF203040u32
+        assert px[300u64 * 640u64 + 200u64] == 0xFF203040u32 && px[200u64 * 640u64 + 400u64] == 0xFF203040u32
+    }
+}
+
+test "part of a turned or scaled photo is drawn just like all of it" {
+    provide { std.tasks.PoolTasks } {
+        for c in [(0.4f32, 1.3f32), (1.1f32, 0.21f32), (0.0f32, 0.5f32), (3.0f32, 4.0f32)] {
+            let all = Vec.filled<u32>(640u64 * 480u64, 0u32)
+            paint(mut all, 640u64, Block { x0: 0, y0: 0, x1: 640, y1: 480 }, printed(c.0, c.1))
+            let part = Vec.filled<u32>(640u64 * 480u64, 0u32)
+            paint(mut part, 640u64, Block { x0: 171, y0: 93, x1: 402, y1: 288 }, printed(c.0, c.1))
+            for y in 93..288u64 { for x in 171..402u64 { assert part[y * 640u64 + x] == all[y * 640u64 + x] } }
+        }
+    }
+}
+
+test "see-through photos let the paper show, and shrinking averages" {
+    provide { std.tasks.PoolTasks } {
+        // Half see-through white, then a fine check pattern shrunk to grey.
+        let half = image_of(Vec.filled<u32>(64u64 * 64u64, 0x80808080u32), 64u64, 64u64)
+        let check: Vec<u32> = []
+        for i in 0..64u64 * 64u64 { check.push(if (i % 64u64 + i / 64u64) % 2u64 == 0u64 { 0xFFFFFFFFu32 } else { 0xFF000000u32 }) }
+        for n in 0..2u64 {
+            let scene = Scene { paper: 0xFF000000u32 }
+            scene.images.push(if n == 0u64 { half.clone() } else { image_of(check.clone(), 64u64, 64u64) })
+            scene.prints.push(Print { image: 0, u: 0.0, ux: 1.0 / 16.0, uy: 0.0, v: 0.0, vx: 0.0, vy: 1.0 / 16.0 })
+            scene.under.push(Mark { from: 0, to: 0, ink: 0, print: 1, x0: 0.0, y0: 0.0, x1: 16.0, y1: 16.0 })
+            let px = Vec.filled<u32>(256u64, 0u32)
+            paint(mut px, 16u64, Block { x0: 0, y0: 0, x1: 16, y1: 16 }, scene)
+            for i in 0..256u64 { assert (px[i] >> 24u32) == 255u32 && (px[i] & 0xFFu32) >= 126u32 && (px[i] & 0xFFu32) <= 129u32 }
+        }
+    }
+}

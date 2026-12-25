@@ -9,9 +9,9 @@ namespace ink
 pub struct Seg { x0: f32, y0: f32, r0: f32 = 0.0, x1: f32, y1: f32, r1: f32 = 0.0 }
 
 /// Lines `from..to` of the scene, drawn as one stroke or, with `fill`, as the area they enclose.
-/// Nothing is drawn outside its bounds.
+/// Nothing is drawn outside its bounds. With `print` it is print number `print - 1` instead.
 @derive(Copy)
-pub struct Mark { from: u64, to: u64, ink: u32, alpha: f32 = 1.0, fill: bool = false, x0: f32, y0: f32, x1: f32, y1: f32 }
+pub struct Mark { from: u64, to: u64, ink: u32, alpha: f32 = 1.0, fill: bool = false, print: u64 = 0, x0: f32, y0: f32, x1: f32, y1: f32 }
 
 /// A rounded rectangle. `soft` is the width of its edge in pixels: 1 is crisp, more is a shadow.
 @derive(Copy)
@@ -21,8 +21,18 @@ pub struct Panel { x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, soft: f32 = 
 @derive(Copy)
 pub struct Dots { x: f32 = 0.0, y: f32 = 0.0, step: f32 = 0.0, size: u64 = 1, ink: u32 = 0 }
 
+/// A picture at full size, then at half, a quarter and so on, so that shrinking it stays smooth.
+/// Pixels are 0xAARRGGBB with the colours already multiplied by the alpha.
+pub struct Level { w: u64, h: u64, px: Vec<u32> }
+pub struct Image { levels: Vec<Level> = [] }
+
+/// Where a picture lands on the frame: the middle of pixel (`x`, `y`) shows the point
+/// (`u + ux * x + uy * y`, `v + vx * x + vy * y`) of image number `image`, both from 0 to 1.
+@derive(Copy)
+pub struct Print { image: u64, u: f32, ux: f32, uy: f32, v: f32, vx: f32, vy: f32 }
+
 /// Everything on screen, back to front: `dots`, `under`, `panels`, `over`.
-pub struct Scene { paper: u32 = 0xFF000000, dots: Dots = Dots {}, segs: Vec<Seg> = [], under: Vec<Mark> = [], panels: Vec<Panel> = [], over: Vec<Mark> = [] }
+pub struct Scene { paper: u32 = 0xFF000000, dots: Dots = Dots {}, segs: Vec<Seg> = [], under: Vec<Mark> = [], panels: Vec<Panel> = [], over: Vec<Mark> = [], images: Vec<Image> = [], prints: Vec<Print> = [] }
 
 /// A block of pixels: columns `x0..x1`, rows `y0..y1`.
 @derive(Copy, Eq, Show)
@@ -218,6 +228,66 @@ priv fn mark(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, segs: [Seg],
     }
 }
 
+/// Mixes two pixels, all four channels at once. `t` is from 0 to 256.
+priv fn blend(a: u32, b: u32, t: u32) -> u32 {
+    let s = 256u32 - t
+    let rb = ((a & 0xFF00FFu32) * s + (b & 0xFF00FFu32) * t) >> 8u32
+    let ag = ((a >> 8u32) & 0xFF00FFu32) * s + ((b >> 8u32) & 0xFF00FFu32) * t
+    (rb & 0xFF00FFu32) | (ag & 0xFF00FF00u32)
+}
+
+/// Draws a picture under the same clipping rules as `mark`.
+priv fn print(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, image: Image, p: Print, m: Mark) {
+    if image.levels.len() == 0u64 { return }
+    let bottom = top + rows.len() / w
+    let y0 = px(m.y0, bottom)
+    let from = if y0 > top { y0 } else { top }
+    let to = px(m.y1 + 1.0, bottom)
+    let mx0 = px(m.x0, w)
+    let mx1 = px(m.x1 + 1.0, w)
+    let left = if mx0 > cx0 { mx0 } else { cx0 }
+    let right = if mx1 < cx1 { mx1 } else { cx1 }
+    if from >= to || left >= right { return }
+    // How many pixels of the frame the picture is wide and tall, for its smooth edges.
+    let wide = 1.0 / high((p.ux * p.ux + p.uy * p.uy).sqrt(), 1.0e-9)
+    let tall = 1.0 / high((p.vx * p.vx + p.vy * p.vy).sqrt(), 1.0e-9)
+    let pick = 0u64
+    while pick + 1u64 < image.levels.len() && (image.levels[pick].w.to_f32() > wide * 1.5 || image.levels[pick].h.to_f32() > tall * 1.5) { pick += 1u64 }
+    let level = image.levels[pick]
+    let lw = level.w.to_f32()
+    let lh = level.h.to_f32()
+    let last_x = level.w - 1u64
+    let last_y = level.h - 1u64
+    for y in from..to {
+        let cy = y.to_f32() + 0.5
+        let base = (y - top) * w
+        for x in left..right {
+            let cx = x.to_f32() + 0.5
+            let u = p.u + p.ux * cx + p.uy * cy
+            let v = p.v + p.vx * cx + p.vy * cy
+            let cover = clamp01(low(u, 1.0 - u) * wide + 0.5) * clamp01(low(v, 1.0 - v) * tall + 0.5) * m.alpha
+            if !(cover > 0.0) { continue }
+            // The four nearest pixels, in 1/256ths of a pixel.
+            let sx = (clamp01(u) * lw * 256.0 - 127.5).floor()
+            let sy = (clamp01(v) * lh * 256.0 - 127.5).floor()
+            let ix = if sx > 0.0 { sx.to_u64() } else { 0u64 }
+            let iy = if sy > 0.0 { sy.to_u64() } else { 0u64 }
+            let x0 = std.num.min(ix >> 8u64, last_x)
+            let y0 = std.num.min(iy >> 8u64, last_y)
+            let x1 = std.num.min(x0 + 1u64, last_x)
+            let r0 = y0 * level.w
+            let r1 = std.num.min(y0 + 1u64, last_y) * level.w
+            let tx = (ix & 255u64).to_u32()
+            let ty = (iy & 255u64).to_u32()
+            let c = blend(blend(level.px[r0 + x0], level.px[r0 + x1], tx), blend(level.px[r1 + x0], level.px[r1 + x1], tx), ty)
+            let a = (cover * 256.0 + 0.5).to_u32()
+            if a < 256u32 { c = blend(0u32, c, a) }
+            let opaque = c >> 24u32
+            rows[base + x] = if opaque >= 255u32 { c } else { 0xFF000000u32 | (c + blend(rows[base + x], 0u32, opaque + (opaque >> 7u32))) }
+        }
+    }
+}
+
 /// Draws a rounded rectangle under the same clipping rules as `mark`.
 priv fn panel(mut rows: [u32], w: u64, top: u64, cx0: u64, cx1: u64, p: Panel) {
     let bottom = top + rows.len() / w
@@ -296,7 +366,13 @@ pub fn band(mut rows: [u32], w: u64, top: u64, x0: u64, x1: u64, scene: Scene, p
         }
     }
     dots(mut rows, w, top, x0, x1, scene.dots)
-    for i in 0..picks.len() { mark(mut rows, w, top, x0, x1, scene.segs, scene.under[picks[i].to_u64()], mut cover) }
+    for i in 0..picks.len() {
+        let m = scene.under[picks[i].to_u64()]
+        if m.print == 0u64 { mark(mut rows, w, top, x0, x1, scene.segs, m, mut cover) } else {
+            let p = scene.prints[m.print - 1u64]
+            print(mut rows, w, top, x0, x1, scene.images[p.image], p, m)
+        }
+    }
     for i in 0..scene.panels.len() { panel(mut rows, w, top, x0, x1, scene.panels[i]) }
     for i in 0..scene.over.len() { mark(mut rows, w, top, x0, x1, scene.segs, scene.over[i], mut cover) }
 }
@@ -338,4 +414,43 @@ pub fn paint(mut pixels: Vec<u32>, w: u64, at: Block, scene: Scene) needs { std.
             y = end
         }
     }
+}
+
+/// A `w` by `h` picture at half the size: every four pixels averaged into one.
+pub fn halved(px: [u32], w: u64, h: u64) -> Vec<u32> {
+    let nw = std.num.max(w / 2u64, 1u64)
+    let nh = std.num.max(h / 2u64, 1u64)
+    let out = Vec.with_capacity<u32>(nw * nh)
+    for y in 0..nh {
+        let a = std.num.min(y * 2u64, h - 1u64) * w
+        let b = std.num.min(y * 2u64 + 1u64, h - 1u64) * w
+        for x in 0..nw {
+            let i = std.num.min(x * 2u64, w - 1u64)
+            let j = std.num.min(x * 2u64 + 1u64, w - 1u64)
+            let c: [u32; 4] = [px[a + i], px[a + j], px[b + i], px[b + j]]
+            let rb = 0x00020002u32
+            let ag = 0x00020002u32
+            for n in 0..4u64 {
+                rb += c[n] & 0x00FF00FFu32
+                ag += (c[n] >> 8u32) & 0x00FF00FFu32
+            }
+            out.push(((rb >> 2u32) & 0x00FF00FFu32) | (((ag >> 2u32) & 0x00FF00FFu32) << 8u32))
+        }
+    }
+    out
+}
+
+/// Prepares a `w` by `h` picture for drawing at any size.
+pub fn image_of(move px: Vec<u32>, w: u64, h: u64) -> Image {
+    let out = Image {}
+    out.levels.push(Level { w, h, px })
+    let nw = w
+    let nh = h
+    while nw > 8u64 && nh > 8u64 {
+        let next = halved(out.levels[out.levels.len() - 1u64].px, nw, nh)
+        nw = nw / 2u64
+        nh = nh / 2u64
+        out.levels.push(Level { w: nw, h: nh, px: next })
+    }
+    out
 }

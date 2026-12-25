@@ -1,0 +1,97 @@
+/// Photos on the board. The board keeps each as the file it came from, for saving, and as pixels,
+/// for drawing. Reading files is up to the window, so a board can be shown before that is done.
+namespace board
+
+/// `id` comes from the contents, so the same photo is kept only once. `tried` is set once reading
+/// it has failed or worked.
+pub struct Photo { id: u32, bytes: Vec<u8>, tried: bool = false }
+
+priv fn photo_at(b: Board, id: u32) -> Option<u64> {
+    for i in 0..b.photos.len() { if b.photos[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn is_shown(b: Board, id: u32) -> bool {
+    for i in 0..b.shapes.len() { if b.shapes[i].kind == .Image && b.shapes[i].photo == id { return true } }
+    false
+}
+
+/// Keeps a photo without its pixels, and returns its number.
+priv fn keep_photo(mut b: Board, move bytes: Vec<u8>) -> u32 {
+    let h = 0x811C9DC5u32
+    for i in 0..bytes.len() { h = (h ^ bytes[i].to_u32()).wrapping_mul(0x01000193u32) }
+    // Another photo with the same number is next to impossible, but would show the wrong picture.
+    while photo_at(b, h) is .Some(i) {
+        if b.photos[i].bytes == bytes { return h }
+        h = h.wrapping_add(1u32)
+    }
+    b.photos.push(Photo { id: h, bytes })
+    b.images.push(ink.Image {})
+    h
+}
+
+/// The first photo whose pixels are still missing.
+pub fn Board.unread(b: Board) -> Option<u64> {
+    for i in 0..b.photos.len() { if !b.photos[i].tried { return .Some(i) } }
+    .None
+}
+
+pub fn Board.photo_file(b: Board, i: u64) -> [u8] { b.photos[i].bytes }
+
+/// The size of all photos as files.
+pub fn Board.photo_bytes(b: Board) -> u64 {
+    let n = 0u64
+    for i in 0..b.photos.len() { n += b.photos[i].bytes.len() }
+    n
+}
+
+/// Marks photo `i` as unreadable. It is still kept and saved.
+pub fn Board.give_up(mut b: Board, i: u64) { b.photos[i].tried = true }
+
+/// Fills in the pixels of photo `i`: 0xAARRGGBB, with the colours multiplied by the alpha.
+pub fn Board.develop(mut b: Board, i: u64, move px: Vec<u32>, w: u64, h: u64) {
+    b.photos[i].tried = true
+    b.images[i] = ink.image_of(move px, w, h)
+    let id = b.photos[i].id
+    for j in 0..b.shapes.len() { if b.shapes[j].kind == .Image && b.shapes[j].photo == id { touch_at(mut b, j) } }
+}
+
+/// Puts a photo on the board and picks it, with its middle at the pixel `p`, or in the middle of
+/// the view. Big ones are shrunk to fit the window.
+pub fn Board.add_photo(mut b: Board, move bytes: Vec<u8>, move px: Vec<u32>, w: u64, h: u64, p: Option<Pt>) {
+    if b.drag != .None || w == 0u64 || h == 0u64 { return }
+    let photo = keep_photo(mut b, move bytes)
+    if photo_at(b, photo) is .Some(i) { if b.images[i].levels.len() == 0u64 { b.develop(i, move px, w, h) } }
+    choose(mut b, .Select)
+    unpick(mut b)
+    if b.shapes.len() == 0u64 { b.touch_all() }
+    // At 100%, one pixel of the photo is one pixel of the screen.
+    let fit = low(1.0 / b.k, low(b.w * 0.6 / scale(b) / w.to_f32(), b.h * 0.6 / scale(b) / h.to_f32()))
+    let c = b.to_board(p ?? Pt { x: (b.w * 0.5).floor(), y: (b.h * 0.5).floor() })
+    let half = Pt { x: w.to_f32() * fit * 0.5, y: h.to_f32() * fit * 0.5 }
+    let s = Shape { id: new_id(mut b), kind: .Image, photo, a: Pt { x: c.x - half.x, y: c.y - half.y }, z: Pt { x: c.x + half.x, y: c.y + half.y } }
+    build(mut s, b.glyphs)
+    s.on = true
+    let at = b.shapes.len()
+    record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
+    b.shapes.push(s)
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+/// Takes the photos of the copied shapes along to another board.
+priv fn bring_photos(mut from: Board, mut to: Board) {
+    let left: Vec<Photo> = []
+    let photos = std.mem.replace(mut from.photos, [])
+    let images = std.mem.replace(mut from.images, [])
+    images.reverse()
+    for p in move photos {
+        let image = (try images.pop()).ok() ?? ink.Image {}
+        let wanted = false
+        for i in 0..from.copied.len() { if from.copied[i].kind == .Image && from.copied[i].photo == p.id { wanted = true } }
+        if wanted && photo_at(to, p.id).is_none() {
+            to.photos.push(p)
+            to.images.push(image)
+        }
+    }
+}

@@ -1,5 +1,5 @@
 # Installs lyne for the current user, so double-clicking a .lyne file opens it. Needs no admin rights.
-#   pwsh tools/install.ps1              copies build\lyne.exe to %LOCALAPPDATA%\Programs\lyne and registers .lyne files
+#   pwsh tools/install.ps1              copies build\lyne.exe, or the lyne.exe next to this file, to %LOCALAPPDATA%\Programs\lyne and registers .lyne files
 #   pwsh tools/install.ps1 -StartMenu   also adds lyne to the Start menu
 #   pwsh tools/install.ps1 -Remove      undoes all of it; boards are never touched
 param([switch]$StartMenu, [switch]$Remove)
@@ -21,8 +21,11 @@ if ($Remove) {
 }
 $other = Get-Kind
 if ($other -and $other -ne $kind) { throw ".lyne files already belong to '$other'." }
+$new = "$PSScriptRoot\lyne.exe"
+if (-not (Test-Path $new)) { $new = "$PSScriptRoot\..\build\lyne.exe" }
+if (-not (Test-Path $new)) { throw 'lyne.exe is missing. If you downloaded a zip, extract all of it first.' }
 [void](New-Item -ItemType Directory -Force $dir)
-Copy-Item "$PSScriptRoot\..\build\lyne.exe" $exe -Force
+Copy-Item $new $exe -Force
 function Set-Default($key, $value) { [void](New-Item -Force "$classes\$key"); Set-Item "$classes\$key" $value }
 Set-Default $kind 'lyne board'
 Set-Default "$kind\DefaultIcon" "`"$exe`",0"

@@ -1,0 +1,183 @@
+namespace board
+
+priv fn picture(w: u64, h: u64) -> Vec<u32> {
+    let px: Vec<u32> = []
+    for i in 0..w * h { px.push(0xFF000000u32 | ((i * 2654435761u64) % 16777216u64).to_u32()) }
+    px
+}
+priv fn a_file(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push((i * 37u64 % 251u64).to_u8()) }
+    v
+}
+
+test "photos: added, moved, sized in proportion, turned, undone, always drawn right" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        assert stale(mut b, mut px) == 0u64
+        b.add_photo(a_file(50u64), picture(200u64, 100u64), 200u64, 100u64, .None)
+        assert b.shapes.len() == 1u64 && b.shapes[0].on && b.shapes[0].a.x == 400.0 && b.shapes[0].z.y == 370.0
+        assert stale(mut b, mut px) == 0u64
+        // At 100% it is shown pixel for pixel.
+        assert px[320u64 * 1000u64 + 500u64] == picture(200u64, 100u64)[50u64 * 200u64 + 100u64]
+        // No colours to choose for a photo.
+        assert button(b, INKS).x1 == 0.0 && button(b, DELETE).x1 > 0.0
+        drag(mut b, at(500.0, 320.0), at(560.5, 340.25))
+        assert stale(mut b, mut px) == 0u64
+        let grip = corners(picked_frame(b), 0.0)[2]
+        drag(mut b, grip, at(grip.x + 50.0, grip.y + 5.0))
+        let s = box_of(b.shapes[0])
+        assert near((s.x1 - s.x0) / (s.y1 - s.y0), 2.0) && s.x1 - s.x0 > 240.0
+        assert stale(mut b, mut px) == 0u64
+        let knob = turn_handle(b)
+        b.down(knob, false)
+        b.moved(at(knob.x + 60.0, knob.y + 30.0))
+        b.up()
+        assert b.shapes[0].turn > 0.2 && stale(mut b, mut px) == 0u64
+        // An arrow sticks to it.
+        draw(mut b, .Arrow, at(150.0, 200.0), middle(box_of(b.shapes[0])))
+        assert b.shapes[1].to.id == b.shapes[0].id && stale(mut b, mut px) == 0u64
+        for _ in 0..5u64 { b.undo() }
+        assert b.shapes.len() == 0u64 && stale(mut b, mut px) == 0u64
+        for _ in 0..5u64 { b.redo() }
+        assert b.shapes.len() == 2u64 && stale(mut b, mut px) == 0u64
+    }
+}
+
+test "big photos fit the window, and the same photo is kept once" {
+    let b = fresh()
+    b.add_photo(a_file(50u64), picture(2000u64, 500u64), 2000u64, 500u64, .Some(at(300.0, 300.0)))
+    let s = box_of(b.shapes[0])
+    assert near(s.x1 - s.x0, 600.0) && near(s.y1 - s.y0, 150.0) && near(middle(s).x, 300.0)
+    b.add_photo(a_file(50u64), picture(2000u64, 500u64), 2000u64, 500u64, .None)
+    b.add_photo(a_file(51u64), picture(20u64, 50u64), 20u64, 50u64, .None)
+    assert b.shapes.len() == 3u64 && b.photos.len() == 2u64 && b.shapes[0].photo == b.shapes[1].photo
+}
+
+test "photos are saved with the board, and dropped once nothing shows them" {
+    let b = fresh()
+    b.add_photo(a_file(53u64), picture(20u64, 10u64), 20u64, 10u64, .None)
+    b.add_photo(a_file(8u64), picture(30u64, 10u64), 30u64, 10u64, .None)
+    let .Some(back) = decode(encode(b, Place {}).view_of(), 1.0) else { assert false; return }
+    let c = back.board
+    assert c.photos.len() == 2u64 && c.photo_file(0u64) == a_file(53u64) && c.shapes[1].photo == b.shapes[1].photo
+    // They wait to be read.
+    assert c.unread() is .Some(i) && i == 0u64
+    c.develop(0u64, picture(20u64, 10u64), 20u64, 10u64)
+    c.give_up(1u64)
+    assert c.unread().is_none()
+    // One that can't be read is still kept.
+    c.resize(1000.0, 640.0)
+    c.shapes[0].on = true
+    c.erase_picked()
+    let .Some(last) = decode(encode(c, Place {}).view_of(), 1.0) else { assert false; return }
+    assert last.board.photos.len() == 1u64 && last.board.photo_file(0u64) == a_file(8u64)
+}
+
+test "nonsense photo sections are refused" {
+    let b = fresh()
+    b.add_photo(a_file(10u64), picture(20u64, 10u64), 20u64, 10u64, .None)
+    let bytes = encode(b, Place {})
+    let end = bytes.len() - 8u64
+    for word in end / 4u64 - 8u64..end / 4u64 {
+        for value in [0xFFFFFFFFu32, 0x7FFFFFFFu32, 1000u32] {
+            let bad = std.bytes.Bytes.new()
+            for i in 0..end / 4u64 { bad.push_u32_le(if i == word { value } else { std.bytes.load_u32_le(bytes.view_of(), i * 4u64) }) }
+            let sum = checksum(bad.view_of(), end)
+            bad.push_u64_le(sum)
+            let _ = decode(bad.view_of(), 1.0)
+        }
+    }
+}
+
+test "a copied photo comes along to another board" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        b.add_photo(a_file(9u64), picture(20u64, 10u64), 20u64, 10u64, .None)
+        b.add_photo(a_file(10u64), picture(40u64, 10u64), 40u64, 10u64, .None)
+        assert b.copy_picked()
+        b.turn_to(Board.new(1.0))
+        assert b.photos.len() == 1u64
+        b.paste()
+        assert b.shapes.len() == 1u64 && b.images[0].levels[0].w == 40u64 && stale(mut b, mut px) == 0u64
+        // Pictures of the board include it.
+        let .Some(p) = b.picture() else { assert false; return }
+        assert p.pixels[(p.h / 2u64) * p.w + p.w / 2u64] != b.paper() && b.images[0].levels.len() > 0u64
+    }
+}
+
+priv fn boxes() -> Board {
+    let b = fresh()
+    draw(mut b, .Rect, at(100.0, 200.0), at(200.0, 260.0))
+    draw(mut b, .Rect, at(300.0, 200.0), at(400.0, 260.0))
+    draw(mut b, .Rect, at(700.0, 450.0), at(780.0, 510.0))
+    b
+}
+
+test "a moved shape lines up with others, and Ctrl lets it go anywhere" {
+    let b = boxes()
+    // Its top is 3 off the others' tops: it is pulled there.
+    drag(mut b, at(700.0, 480.0), at(603.0, 233.0))
+    assert near(b.shapes[2].a.y, 200.0) && near(b.shapes[2].a.x, 603.0)
+    assert b.guides.len() == 0u64
+    b.undo()
+    b.shapes[2].on = true
+    b.ctrl = true
+    drag(mut b, at(700.0, 480.0), at(603.0, 233.0))
+    assert near(b.shapes[2].a.y, 203.0)
+}
+
+test "a moved shape keeps the distance the others have" {
+    let b = boxes()
+    // The first two are 100 apart, so 500 is where a third one belongs.
+    b.down(at(700.0, 480.0), false)
+    b.moved(at(600.0, 400.0))
+    b.moved(at(504.0, 234.0))
+    assert near(b.shapes[2].a.x, 500.0) && near(b.shapes[2].a.y, 200.0)
+    let gaps = 0u64
+    for i in 0..b.guides.len() { if b.guides[i].gap { gaps += 1u64 } }
+    assert gaps == 2u64
+    b.up()
+    // And in the middle between two.
+    let c = fresh()
+    draw(mut c, .Rect, at(100.0, 200.0), at(200.0, 260.0))
+    draw(mut c, .Rect, at(500.0, 200.0), at(600.0, 260.0))
+    draw(mut c, .Rect, at(700.0, 450.0), at(780.0, 530.0))
+    drag(mut c, at(700.0, 490.0), at(313.0, 231.0))
+    assert near(c.shapes[2].a.x, 310.0)
+}
+
+test "a dragged edge lines up with other edges" {
+    let b = boxes()
+    let f = picked_frame(b)
+    drag(mut b, at(f.x0, 480.0), at(f.x0 - 297.0, 480.0))
+    assert near(b.shapes[2].a.x, 400.0) && near(b.shapes[2].z.x, 780.0)
+}
+
+test "guides are drawn and cleaned up exactly" {
+    provide { std.tasks.PoolTasks } {
+        let b = boxes()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        assert stale(mut b, mut px) == 0u64
+        b.down(at(700.0, 480.0), false)
+        let seen = 0u64
+        for i in 0..30u64 {
+            b.moved(at(690.0 - i.to_f32() * 6.7, 470.0 - i.to_f32() * 8.1))
+            seen += b.guides.len()
+            assert stale(mut b, mut px) == 0u64
+        }
+        assert seen > 5u64
+        b.up()
+        assert stale(mut b, mut px) == 0u64
+        let f = picked_frame(b)
+        b.down(at(f.x1, f.y1), false)
+        for i in 0..20u64 {
+            b.moved(at(f.x1 + i.to_f32() * 7.3, f.y1 + i.to_f32() * 5.9))
+            assert stale(mut b, mut px) == 0u64
+        }
+        b.key(0x1Bu64, false, false)
+        assert stale(mut b, mut px) == 0u64
+    }
+}

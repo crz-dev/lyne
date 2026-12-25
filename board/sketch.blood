@@ -563,6 +563,7 @@ priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
     }
     let b = Area {}
     if s.kind == .Text { letter(mut s, glyphs) }
+    if s.kind == .Image { for p in corners(box_of(s), 0.0) { s.area.push(p) } }
     let c = middle(box_of(s))
     if s.turn != 0.0 {
         for i in 0..s.area.len() { s.area[i] = turned(s.area[i], c, s.turn) }
@@ -577,7 +578,7 @@ priv fn build(mut s: Shape, glyphs: Map<u32, Glyph>) {
             s.hatch[i].y = p.y
         }
     }
-    if s.kind == .Text { for p in corners(box_of(s), s.turn) { b = joined(b, around(p, 0.01)) } }
+    if s.kind.rigid() { for p in corners(box_of(s), s.turn) { b = joined(b, around(p, 0.01)) } }
     for i in 0..s.path.len() { b = joined(b, around(Pt { x: s.path[i].x, y: s.path[i].y }, s.path[i].r)) }
     for i in 0..s.letters.len() { b = joined(b, around(turned(Pt { x: s.letters[i].x + s.font * 0.3, y: s.letters[i].y - s.font * 0.3 }, c, s.turn), s.font * 1.1)) }
     s.bounds = b

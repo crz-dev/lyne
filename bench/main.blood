@@ -87,5 +87,14 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
         big.under.push(ink.Mark { from: 0, to: 4, ink: 0xFF2A2F4Cu32, fill: true, x0: 200.0, y0: 100.0, x1: 3200.0, y1: 1300.0 })
         big.under.push(ink.Mark { from: 0, to: 4, ink: 0xFF788CFFu32, x0: 197.0, y0: 97.0, x1: 3203.0, y1: 1303.0 })
         time("one filled box covering the screen", w, h, ink.Block { x0: 0, y0: 0, x1: w, y1: h }, big)?
+        for turned in [false, true] {
+            // A 12 megapixel photo.
+            let photo = ink.Scene { paper: 0xFF121214u32 }
+            photo.images.push(ink.image_of(Vec.filled<u32>(4000u64 * 3000u64, 0xFF6080A0u32), 4000u64, 3000u64))
+            let t: f32 = if turned { 0.3 } else { 0.0 }
+            photo.prints.push(ink.Print { image: 0, u: 0.0, ux: std.f32.cos(t) / 3440.0, uy: std.f32.sin(t) / 3440.0, v: 0.0, vx: -std.f32.sin(t) / 2580.0, vy: std.f32.cos(t) / 2580.0 })
+            photo.under.push(ink.Mark { from: 0, to: 0, ink: 0, print: 1, x0: 0.0, y0: 0.0, x1: w.to_f32(), y1: h.to_f32() })
+            time(if turned { "a turned photo covering the screen" } else { "a photo covering the screen" }, w, h, ink.Block { x0: 0, y0: 0, x1: w, y1: h }, photo)?
+        }
     }
 }

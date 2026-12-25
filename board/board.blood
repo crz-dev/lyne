@@ -27,6 +27,9 @@ pub struct Board {
     edits: u64 = 0
     /// The characters text is drawn with. Those of the interface are stored `INTERFACE` higher.
     glyphs: Map<u32, Glyph> = Map.new<u32, Glyph>()
+    /// Photos, and at the same places in `images` their pixels, once they have been read.
+    priv photos: Vec<Photo> = []
+    priv images: Vec<ink.Image> = []
 
     /// Set before each input: the time in milliseconds, how hard a pen presses (0 to 1, negative
     /// for a mouse), and which keys are held.
@@ -34,6 +37,7 @@ pub struct Board {
     pressure: f32 = -1.0
     shift: bool = false
     alt: bool = false
+    ctrl: bool = false
     /// Something only the window can do. It clears this once it has seen to it.
     wanted: Wanted = .Nothing
 
@@ -59,6 +63,9 @@ pub struct Board {
     /// How far the picked shapes have been turned by this drag.
     priv spin: f32 = 0.0
     priv strayed: bool = false
+    /// The boxes a drag can line up with, and what it is lined up with now.
+    priv near: Vec<Area> = []
+    priv guides: Vec<Guide> = []
     /// Pen positions as they came in, before smoothing.
     priv raw: Vec<Pt> = []
     priv raw_press: Vec<f32> = []
@@ -94,7 +101,7 @@ pub struct Board {
 
 /// What was asked for with a button or key that involves files.
 @derive(Copy, Eq, Show)
-pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture }
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -403,7 +410,7 @@ priv fn bind_at(b: Board, p: Pt, not: u32) -> Bind {
     while i > 0u64 {
         i -= 1u64
         let s = b.shapes[i]
-        if s.id == not || s.id == 0u32 || !(s.kind.closed() || s.kind == .Text) { continue }
+        if s.id == not || s.id == 0u32 || !(s.kind.closed() || s.kind.rigid()) { continue }
         if !inside(grown(s.bounds, slack), p) || touches(s, p, slack) == 0u64 { continue }
         let m = middle(box_of(s))
         let q = turned(p, m, -s.turn)
@@ -534,6 +541,8 @@ pub fn Board.resize(mut b: Board, w: f32, h: f32) {
     b.h = h
     b.touch_all()
 }
+
+pub fn Board.show_all(mut b: Board) { zoom_to_fit(mut b) }
 
 /// Shows everything that has been drawn.
 priv fn zoom_to_fit(mut b: Board) {
@@ -675,10 +684,12 @@ pub fn Board.up(mut b: Board) {
         .Draw => finish(mut b)
         .Move => {
             b.drag = .None
+            clear_guides(mut b)
             settle_changes(mut b)
         }
         .Size { .. } => {
             b.drag = .None
+            clear_guides(mut b)
             settle_changes(mut b)
         }
         .Turn => {
@@ -718,6 +729,7 @@ priv fn cancel(mut b: Board) {
     }
     b.target = 0u32
     b.drag = .None
+    b.guides.clear()
     b.touch_all()
 }
 
@@ -787,6 +799,7 @@ pub fn Board.turn_to(mut b: Board, move next: Board) {
         }
     }
     let fresh = move next
+    bring_photos(mut b, mut fresh)
     fresh.glyphs = std.mem.replace(mut b.glyphs, Map.new<u32, Glyph>())
     fresh.copied = std.mem.replace(mut b.copied, [])
     fresh.tool = b.tool
@@ -881,6 +894,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         0x39 => choose(mut b, Tool.Draw { kind: Kind.Marker })
         0x30 => choose(mut b, .Eraser)
         0x45 => choose(mut b, .Eraser)
+        0x49 => ask(mut b, .Photo)
         0x53 => press(mut b, MORE)
         0x47 => press(mut b, GRID)
         0x2E => b.erase_picked()

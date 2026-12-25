@@ -1,0 +1,429 @@
+/// Opens Excalidraw files. lyne has fewer colours, line widths and patterns, so each becomes the
+/// nearest it has; what it has no counterpart for (links, opacity, frames' names) is left out.
+namespace board
+
+priv fn num(c: std.json.Cursor, key: str, other: f32) -> f32 {
+    let v = (c.f64_or(key, other.to_f64()) ?? other.to_f64()).to_f32()
+    if v.is_finite() && v.abs() < 1.0e8 { v } else { other }
+}
+
+priv fn string(c: std.json.Cursor, key: str) -> str {
+    let .Some(f) = c.get_field(key) ?? .None else { return "" }
+    f.as_str() ?? ""
+}
+
+/// Whether `bytes` is an Excalidraw file.
+pub fn is_excalidraw(bytes: [u8]) -> bool {
+    let c = std.json.Cursor.new(bytes)
+    string(c, "type").starts_with("excalidraw") && (c.get_field("elements") ?? .None).is_some()
+}
+
+/// Every character in the file's texts, so they can be taught before opening it.
+pub fn excalidraw_letters(bytes: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let seen = Set.new<u32>()
+    let .Some(all) = std.json.Cursor.new(bytes).get_field("elements") ?? .None else { return out }
+    loop {
+        let .Some(e) = all.next_elem() ?? .None else { break }
+        if string(e, "type") != "text" { continue }
+        for c in text_of(string(e, "text")) { if seen.insert(c) { out.push(c) } }
+        for c in text_of(string(e, "originalText")) { if seen.insert(c) { out.push(c) } }
+    }
+    out
+}
+
+/// The characters lyne can show, with line ends as they are in lyne.
+priv fn text_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        if out.len() >= 20000u64 { break }
+        let n = if c == 9u32 { 4u64 } else if (c >= 32u32 && c < 0x10000u32) || c == 10u32 { 1u64 } else { 0u64 }
+        for _ in 0..n { out.push(if c == 9u32 { 32u32 } else { c }) }
+    }
+    out
+}
+
+/// A colour as red, green and blue from 0 to 1. `.None` if it can't be seen.
+priv fn colour_of(name: str) -> Option<[f32; 3]> {
+    let known = match name {
+        "transparent" => "", "black" => "#000000", "white" => "#ffffff", "red" => "#ff0000", "green" => "#008000"
+        "blue" => "#0000ff", "yellow" => "#ffff00", "orange" => "#ffa500", "purple" => "#800080", "gray" => "#808080", "grey" => "#808080"
+        _ => name
+    }
+    let digits: Vec<f32> = []
+    for i in 1..std.num.max(known.len(), 1u64) {
+        let c = known.byte(i).to_u32()
+        let v = if c >= 48u32 && c <= 57u32 { c - 48u32 } else if c >= 97u32 && c <= 102u32 { c - 87u32 } else if c >= 65u32 && c <= 70u32 { c - 55u32 } else { return .None }
+        digits.push(v.to_f32())
+    }
+    if !known.starts_with("#") { return .None }
+    if digits.len() == 3u64 || digits.len() == 4u64 { return .Some([digits[0] / 15.0, digits[1] / 15.0, digits[2] / 15.0]) }
+    if digits.len() == 8u64 && digits[6] == 0.0 && digits[7] == 0.0 { return .None }
+    if digits.len() != 6u64 && digits.len() != 8u64 { return .None }
+    .Some([(digits[0] * 16.0 + digits[1]) / 255.0, (digits[2] * 16.0 + digits[3]) / 255.0, (digits[4] * 16.0 + digits[5]) / 255.0])
+}
+
+/// The nearest colour in lyne's palette: by hue, or plain ink and grey for what has hardly any.
+priv fn nearest_colour(c: [f32; 3]) -> u32 {
+    let most = high(c[0], high(c[1], c[2]))
+    let least = low(c[0], low(c[1], c[2]))
+    let range = most - least
+    if range < 0.09 { return if most > 0.35 && most < 0.9 { 1u32 } else { 0u32 } }
+    let hue = if most == c[0] { (c[1] - c[2]) / range } else if most == c[1] { 2.0 + (c[2] - c[0]) / range } else { 4.0 + (c[0] - c[1]) / range }
+    let turn = (hue * 60.0 + 360.0) % 360.0
+    if turn < 16.0 || turn >= 318.0 { return 2u32 }
+    if turn < 39.0 { return 3u32 }
+    if turn < 68.0 { return 4u32 }
+    if turn < 172.0 { return 5u32 }
+    if turn < 240.0 { return 6u32 }
+    7u32
+}
+
+priv fn style_in(e: std.json.Cursor) -> Style {
+    let s = Style { color: 0, fill: 0, size: 1, line: 0 }
+    let ink = colour_of(string(e, "strokeColor"))
+    if ink is .Some(c) { s.color = nearest_colour(c) }
+    if colour_of(string(e, "backgroundColor")) is .Some(c) {
+        let back = nearest_colour(c)
+        // Paper white behind something is not a colour to fill it with.
+        let white = c[0] > 0.97 && c[1] > 0.97 && c[2] > 0.97
+        if !white { s.fill = if string(e, "fillStyle") == "solid" { 2u32 } else { 1u32 } }
+        // lyne draws a shape in one colour. A plain outline gives way to a coloured filling.
+        if back > 1u32 && (s.color <= 1u32 || ink.is_none()) { s.color = back }
+    }
+    let wide = num(e, "strokeWidth", 2.0)
+    s.size = if wide < 1.5 { 0u32 } else if wide < 3.0 { 1u32 } else { 2u32 }
+    let dash = string(e, "strokeStyle")
+    s.line = if dash == "dashed" || dash == "dotted" { 2u32 } else if num(e, "roughness", 1.0) < 0.5 { 1u32 } else { 0u32 }
+    s
+}
+
+/// The points of a line, arrow or pen stroke, on the board.
+priv fn points_in(e: std.json.Cursor) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    let o = Pt { x: num(e, "x", 0.0), y: num(e, "y", 0.0) }
+    let .Some(all) = e.get_field("points") ?? .None else { return out }
+    let box = Area {}
+    loop {
+        let .Some(p) = all.next_elem() ?? .None else { break }
+        if out.len() >= 100000u64 { break }
+        let x = try { p.index(0u64)?.as_f64()? } catch { _ => 0.0f64 }
+        let y = try { p.index(1u64)?.as_f64()? } catch { _ => 0.0f64 }
+        let q = Pt { x: o.x + x.to_f32(), y: o.y + y.to_f32() }
+        if !(q.x.abs() < 1.0e8 && q.y.abs() < 1.0e8) { continue }
+        box = if out.len() == 0u64 { around(q, 0.0) } else { Area { x0: low(box.x0, q.x), y0: low(box.y0, q.y), x1: high(box.x1, q.x), y1: high(box.y1, q.y) } }
+        out.push(q)
+    }
+    let turn = num(e, "angle", 0.0)
+    if turn != 0.0 { for i in 0..out.len() { out[i] = turned(out[i], middle(box), turn) } }
+    out
+}
+
+/// A line through `corners`, with points close enough together to be drawn as ink. `round` bends
+/// it smoothly through them.
+priv fn traced(corners: Vec<Pt>, round: bool) -> Vec<Pt> {
+    let out: Vec<Pt> = [corners[0]]
+    let n = corners.len()
+    for i in 1..n {
+        let p = corners[i - 1u64]
+        let q = corners[i]
+        let before = corners[if i >= 2u64 { i - 2u64 } else { 0u64 }]
+        let after = corners[std.num.min(i + 1u64, n - 1u64)]
+        let steps = limit(apart(p, q) / 5.0, 1.0, 400.0).to_u64()
+        for j in 1..=steps {
+            let t = j.to_f32() / steps.to_f32()
+            if !round {
+                out.push(between(p, q, t))
+                continue
+            }
+            // Catmull-Rom.
+            let a = -0.5 * t * t * t + t * t - 0.5 * t
+            let b = 1.5 * t * t * t - 2.5 * t * t + 1.0
+            let c = -1.5 * t * t * t + 2.0 * t * t + 0.5 * t
+            let d = 0.5 * t * t * t - 0.5 * t * t
+            out.push(Pt { x: before.x * a + p.x * b + q.x * c + after.x * d, y: before.y * a + p.y * b + q.y * c + after.y * d })
+        }
+    }
+    out
+}
+
+/// What is still to be tied together once every shape is there.
+priv struct Tie { shape: u64, start: str = "", end: str = "" }
+priv struct Label { on: str, text: Vec<u32>, font: f32 }
+/// Words that belong beside the middle of line `on`.
+priv struct Beside { on: str, shape: u64 }
+/// The middle of a line, and the direction it has there.
+priv struct Halfway { at: Pt, dir: Pt }
+
+/// Adds everything in an Excalidraw file to `b`, which should be empty and know the file's letters.
+/// Returns false if the file makes no sense.
+pub fn Board.add_excalidraw(mut b: Board, bytes: [u8]) -> bool {
+    if !is_excalidraw(bytes) { return false }
+    let root = std.json.Cursor.new(bytes)
+    let .Some(all) = root.get_field("elements") ?? .None else { return false }
+    let ids = Map.new<str, u32>()
+    let groups = Map.new<str, u32>()
+    let ties: Vec<Tie> = []
+    let labels: Vec<Label> = []
+    let beside: Vec<Beside> = []
+    let halves: Vec<Halfway> = []
+    let lines = Map.new<str, u32>()
+    loop {
+        let next = try { all.next_elem()? } catch { _ => { return false } }
+        let .Some(e) = next else { break }
+        if e.bool_or("isDeleted", false) ?? false || b.shapes.len() >= 200000u64 { continue }
+        let kind = string(e, "type")
+        let id = string(e, "id")
+        let group = group_in(mut b, e, mut groups)
+        let style = style_in(e)
+        let x = num(e, "x", 0.0)
+        let y = num(e, "y", 0.0)
+        let w = num(e, "width", 0.0)
+        let h = num(e, "height", 0.0)
+        let a = Pt { x: low(x, x + w), y: low(y, y + h) }
+        let z = Pt { x: high(x, x + w), y: high(y, y + h) }
+        let turn = wrapped(num(e, "angle", 0.0))
+        let first = b.shapes.len()
+        if !id.is_empty() && (kind == "arrow" || kind == "line") {
+            let pts = points_in(e)
+            if pts.len() > 1u64 {
+                halves.push(halfway(pts))
+                lines.insert(id.clone(), halves.len().to_u32())
+            }
+        }
+        match kind {
+            "line" => add_line_in(mut b, e, style, group, false, id, mut ties)
+            "arrow" => add_line_in(mut b, e, style, group, true, id, mut ties)
+            "draw" => add_line_in(mut b, e, style, group, false, id, mut ties)
+            "freedraw" => {
+                let pts = points_in(e)
+                if pts.len() == 0u64 { continue }
+                let press: Vec<f32> = Vec.filled<f32>(pts.len(), 0.5)
+                press_in(e, mut press)
+                add_built(mut b, Shape { kind: .Pen, style: Style { fill: 0, line: 0, ..style }, group, pts, press })
+            }
+            "text" => {
+                let font = limit(num(e, "fontSize", 20.0) * 0.92, 4.0, 2000.0)
+                let on = string(e, "containerId")
+                if !on.is_empty() {
+                    let words = text_of(string(e, "originalText"))
+                    if words.len() == 0u64 { words = text_of(string(e, "text")) }
+                    if find(b, number_of(ids, on)) is .Some(i) && b.shapes[i].kind.closed() {
+                        // lyne's labels sit in the middle. Words in a corner stay loose, in one
+                        // group with their shape.
+                        let up = string(e, "verticalAlign")
+                        let side = string(e, "textAlign")
+                        let corner = up == "top" || up == "bottom" || side == "left" || side == "right"
+                        let s = b.shapes[i].clone()
+                        let mid = between(a, z, 0.5)
+                        if !corner || s.turn != 0.0 || mid.x < s.a.x || mid.x > s.z.x || mid.y < s.a.y || mid.y > s.z.y {
+                            labels.push(Label { on, text: words, font })
+                            continue
+                        }
+                        group = s.group
+                        if group == 0u32 {
+                            group = new_id(mut b)
+                            b.shapes[i].group = group
+                        }
+                    } else {
+                        beside.push(Beside { on: on.clone(), shape: first })
+                    }
+                }
+                let text = text_of(string(e, "text"))
+                if text.len() == 0u64 {
+                    if beside.len() > 0u64 && beside[beside.len() - 1u64].shape == first { beside.truncate(beside.len() - 1u64) }
+                    continue
+                }
+                add_built(mut b, Shape { kind: .Text, style: Style { fill: 0, line: 0, ..style }, group, a, z: a, font, text, turn })
+                // lyne's letters have other widths: keep the text's middle, or its start, in place.
+                let s = b.shapes[first].clone()
+                let align = string(e, "textAlign")
+                let share: f32 = if align == "center" || turn != 0.0 { 0.5 } else if align == "right" { 1.0 } else { 0.0 }
+                let dx = (z.x - a.x - (s.z.x - s.a.x)) * share
+                let dy = (z.y - a.y - (s.z.y - s.a.y)) * 0.5
+                slide(mut b.shapes[first], dx, dy)
+            }
+            "image" => {
+                let file = string(e, "fileId")
+                let bytes = file_in(root, file)
+                if bytes.len() == 0u64 || z.x - a.x < 0.5 || z.y - a.y < 0.5 { continue }
+                let photo = keep_photo(mut b, move bytes)
+                add_built(mut b, Shape { kind: .Image, group, photo, a, z, turn })
+            }
+            _ => {
+                let shape = match kind { "rectangle" => Kind.Rect, "ellipse" => Kind.Ellipse, "diamond" => Kind.Diamond, "frame" => Kind.Rect, "embeddable" => Kind.Rect, "iframe" => Kind.Rect, _ => { continue } }
+                if z.x - a.x < 0.5 && z.y - a.y < 0.5 { continue }
+                add_built(mut b, Shape { kind: shape, style, group, a, z, turn })
+            }
+        }
+        if b.shapes.len() > first && !id.is_empty() { ids.insert(id, b.shapes[b.shapes.len() - 1u64].id) }
+    }
+    for i in 0..labels.len() {
+        let .Some(at) = find(b, number_of(ids, labels[i].on)) else { continue }
+        b.shapes[at].text = labels[i].text.clone()
+        b.shapes[at].font = labels[i].font
+        build(mut b.shapes[at], b.glyphs)
+    }
+    // Excalidraw works out where a line's words go each time, so the place in the file may be old.
+    // It leaves a gap in the line for them. Here they go next to it.
+    for i in 0..beside.len() {
+        let n = number_of(lines, beside[i].on)
+        if n == 0u32 { continue }
+        let half = halves[(n - 1u32).to_u64()]
+        let s = b.shapes[beside[i].shape].clone()
+        // Above the line, or to the right of an upright one.
+        let side = if half.dir.x.abs() < 0.2 { Pt { x: 1.0, y: 0.0 } } else if half.dir.x > 0.0 { Pt { x: half.dir.y, y: -half.dir.x } } else { Pt { x: -half.dir.y, y: half.dir.x } }
+        let away = side.x.abs() * (s.z.x - s.a.x) * 0.5 + side.y.abs() * (s.z.y - s.a.y) * 0.5 + 5.0
+        let mid = between(s.a, s.z, 0.5)
+        slide(mut b.shapes[beside[i].shape], half.at.x + side.x * away - mid.x, half.at.y + side.y * away - mid.y)
+    }
+    for i in 0..ties.len() {
+        let at = ties[i].shape
+        b.shapes[at].from = tied(b, number_of(ids, ties[i].start), b.shapes[at].a)
+        b.shapes[at].to = tied(b, number_of(ids, ties[i].end), b.shapes[at].z)
+    }
+    follow(mut b)
+    b.edits += 1u64
+    true
+}
+
+/// The middle corner of a line, or the middle of its middle stretch.
+priv fn halfway(pts: Vec<Pt>) -> Halfway {
+    let n = pts.len()
+    let i = n / 2u64
+    let p = pts[i - 1u64]
+    let q = pts[if n % 2u64 == 1u64 { i + 1u64 } else { i }]
+    let len = high(apart(p, q), 0.01)
+    Halfway { at: if n % 2u64 == 1u64 { pts[i] } else { between(p, q, 0.5) }, dir: Pt { x: (q.x - p.x) / len, y: (q.y - p.y) / len } }
+}
+
+priv fn add_built(mut b: Board, move s: Shape) {
+    let fresh = move s
+    fresh.id = new_id(mut b)
+    fresh.seed = (fresh.id * 7919u32) & 0xFFFFFFu32
+    build(mut fresh, b.glyphs)
+    b.shapes.push(fresh)
+}
+
+/// The number for the outermost group an element is in, 0 for none.
+priv fn group_in(mut b: Board, e: std.json.Cursor, mut groups: Map<str, u32>) -> u32 {
+    let .Some(all) = e.get_field("groupIds") ?? .None else { return 0u32 }
+    let name = ""
+    loop {
+        let .Some(g) = all.next_elem() ?? .None else { break }
+        name = g.as_str() ?? ""
+    }
+    if name.is_empty() { return 0u32 }
+    let known = number_of(groups, name)
+    if known != 0u32 { return known }
+    let n = new_id(mut b)
+    groups.insert(name, n)
+    n
+}
+
+/// Adds a line or arrow. One with several corners becomes ink, ending in a short arrow.
+priv fn add_line_in(mut b: Board, e: std.json.Cursor, style: Style, group: u32, arrow: bool, id: str, mut ties: Vec<Tie>) {
+    let pts = points_in(e)
+    let n = pts.len()
+    if n < 2u64 { return }
+    let round = has_value(e, "roundness")
+    let tie = Tie { shape: 0, start: end_in(e, "startBinding"), end: end_in(e, "endBinding") }
+    let heads = !string(e, "endArrowhead").is_empty() || (arrow && (e.get_field("endArrowhead") ?? .None).is_none())
+    let kind = if arrow && (heads || !string(e, "startArrowhead").is_empty()) { Kind.Arrow } else { Kind.Line }
+    // lyne's arrows point one way: start from the end without a head.
+    if kind == .Arrow && !heads {
+        pts.reverse()
+        let start = tie.start.clone()
+        tie.start = tie.end.clone()
+        tie.end = start
+    }
+    let plain = Style { fill: 0, ..style }
+    let a = pts[0]
+    let z = pts[n - 1u64]
+    let len = apart(a, z)
+    let bow: f32 = 0.0
+    if n == 3u64 && len > 1.0 {
+        let mid = between(a, z, 0.5)
+        bow = ((z.x - a.x) * (pts[1].y - mid.y) - (z.y - a.y) * (pts[1].x - mid.x)) / (len * len)
+    }
+    let even = n == 3u64 && (apart(a, pts[1]) - apart(pts[1], z)).abs() < len * 0.35
+    if n == 2u64 || (even && (round || bow.abs() < 0.01) && bow.abs() < 1.4) {
+        if len < 0.5 { return }
+        add_built(mut b, Shape { kind, style: plain, group, a, z, bow })
+        tie.shape = b.shapes.len() - 1u64
+        if kind == .Arrow { ties.push(tie) }
+        return
+    }
+    let line = traced(pts, round)
+    let whole = if group != 0u32 { group } else if kind == .Arrow { new_id(mut b) } else { 0u32 }
+    if kind == .Arrow {
+        // Leave the last stretch to the arrow.
+        let left: f32 = 0.0
+        let i = line.len() - 1u64
+        while i > 1u64 && left < 34.0 {
+            left += apart(line[i], line[i - 1u64])
+            i -= 1u64
+        }
+        let from = line[i]
+        line.truncate(i + 1u64)
+        add_ink(mut b, plain, whole, move line)
+        add_built(mut b, Shape { kind, style: plain, group: whole, a: from, z })
+    } else {
+        add_ink(mut b, plain, whole, move line)
+    }
+}
+
+priv fn add_ink(mut b: Board, style: Style, group: u32, move pts: Vec<Pt>) {
+    let press = Vec.filled<f32>(pts.len(), 0.5)
+    add_built(mut b, Shape { kind: .Pen, style: Style { line: 0, ..style }, group, pts, press })
+}
+
+priv fn end_in(e: std.json.Cursor, key: str) -> str {
+    let .Some(c) = e.get_field(key) ?? .None else { return "" }
+    string(c, "elementId")
+}
+
+/// Ties an arrow's end at `p` to shape `id`, aiming at the side it is on.
+priv fn tied(b: Board, id: u32, p: Pt) -> Bind {
+    let .Some(i) = find(b, id) else { return Bind {} }
+    let s = b.shapes[i]
+    if !(s.kind.closed() || s.kind.rigid()) { return Bind {} }
+    let m = middle(box_of(s))
+    let q = turned(p, m, -s.turn)
+    let u = limit((q.x - m.x) / high((s.z.x - s.a.x) * 0.5, 0.01), -1.0, 1.0) * 0.55
+    let v = limit((q.y - m.y) / high((s.z.y - s.a.y) * 0.5, 0.01), -1.0, 1.0) * 0.55
+    Bind { id, u, v }
+}
+
+/// A picture stored in the file as `data:image/png;base64,...`.
+priv fn file_in(root: std.json.Cursor, id: str) -> Vec<u8> {
+    let .Some(files) = root.get_field("files") ?? .None else { return [] }
+    let .Some(file) = files.get_field(id) ?? .None else { return [] }
+    let url = string(file, "dataURL")
+    let comma = url.find(",") ?? { return [] }
+    if !url[0u64..comma].ends_with("base64") { return [] }
+    let data: Vec<u8> = std.bytes.of_str(url[comma + 1u64..url.len()])
+    std.enc.base64_decode_vec(data, std.enc.Base64.Standard) ?? []
+}
+
+/// Whether `key` is there and isn't null.
+priv fn has_value(e: std.json.Cursor, key: str) -> bool {
+    let .Some(c) = e.get_field(key) ?? .None else { return false }
+    (try c.as_null()).is_err()
+}
+
+priv fn press_in(e: std.json.Cursor, mut press: Vec<f32>) {
+    let .Some(all) = e.get_field("pressures") ?? .None else { return }
+    let i = 0u64
+    while i < press.len() {
+        let .Some(p) = all.next_elem() ?? .None else { return }
+        press[i] = limit((p.as_f64() ?? 0.5f64).to_f32(), 0.0, 1.0)
+        i += 1u64
+    }
+}
+
+/// The number stored under `key`, or 0.
+priv fn number_of(m: Map<str, u32>, key: str) -> u32 {
+    if m.get_view(key) is .Some(n) { return n.to_owned() }
+    0u32
+}

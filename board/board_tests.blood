@@ -279,7 +279,7 @@ test "positions Windows skipped are found, and older ones are not" {
 
 test "every shape can be drawn, stays inside its box, and is picked afterwards" {
     for kind in KINDS {
-        if kind == .Text { continue }
+        if kind.rigid() { continue }
         for line in 0..3u32 {
             let b = fresh()
             b.style = Style { fill: line, line, size: 1, color: 2 }

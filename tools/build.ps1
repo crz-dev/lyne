@@ -6,6 +6,14 @@ $llvm = "$env:LOCALAPPDATA\Programs\LLVM-23.1.7\bin\clang.exe"
 if (-not $env:BLOOD_CC -and (Test-Path $llvm)) { $env:BLOOD_CC = $llvm }
 New-Item -ItemType Directory -Force "$root\build" | Out-Null
 $exe = "$root\build\lyne.exe"
+# Extra linker options, which Blood's package file has no place for.
+$env:LINK = @(
+  # Windows' picture decoders load with the first picture, so launching never waits for them.
+  'delayimp.lib', '/DELAYLOAD:windowscodecs.dll', '/DELAYLOAD:ole32.dll'
+  # Microsoft's C++ runtime goes into the program, as not every PC has it. The rest of the C
+  # library is part of Windows 10 and later.
+  '/NODEFAULTLIB', 'libcmt.lib', 'libvcruntime.lib', 'ucrt.lib', 'legacy_stdio_definitions.lib', 'legacy_stdio_wide_specifiers.lib', 'kernel32.lib'
+) -join ' '
 Push-Location $root
 try { blood build lyne.main --release -o $exe; if ($LASTEXITCODE) { throw 'build failed' } } finally { Pop-Location }
 # Put the icon in: each size as its own resource, then the list Windows picks from.

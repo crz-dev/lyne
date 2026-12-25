@@ -6,18 +6,25 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 
 ![A diagram drawn in lyne: labelled shapes joined by arrows, a cloud, a cylinder, a star, some of them turned, marker and pen](docs/lyne.png)
 
+**[Download the latest version](https://github.com/crz-dev/lyne/releases/latest)** for Windows 10 or 11 (x64). It is one small program that needs nothing else installed.
+
 > Early experiment: one window, showing one board at a time.
 
 - **Ink that keeps up.** The line always ends exactly under the pen, and takes about 0.13 ms to redraw per movement with 1,000 shapes on the board. Pen pressure sets the width; with a mouse, speed does.
 - **Shapes with character.** Rectangles, ellipses, diamonds, triangles, hexagons, stars, clouds, cylinders and speech bubbles, each drawn as one confident pen line. Or choose clean or dashed.
 - **Arrows that stick** to shapes and follow them around, and bend by their middle.
 - **Turn anything** by the round handle above it. Right angles catch gently, labels turn along and arrows stay attached.
+- **Pictures.** Paste a screenshot, drop files on the window or press `I`. Pictures can be sized, turned and drawn on, and are kept inside the board.
+- **Falls into line.** What you move or resize catches on the edges and middles of what is around it, and on equal distances. Hold `Ctrl` to place it freely.
+- **Opens Excalidraw files.** Open or drop an `.excalidraw` file and it becomes a new board. The file itself is left as it was.
 - **Handwritten text and labels**, sharp at every zoom.
-- **Opens in about 34 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 920 KB that uses about 24 MB of memory and no CPU while idle.
+- **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.1 MB that uses about 24 MB of memory and no CPU while idle.
 - **Saves by itself.** Close it and it reopens where you left off: drawing, view, tool and window.
 - **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Double-click the file to open it again. Copied shapes can be pasted into another board.
 - **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as a sharp PNG.
 - **Light and dark.**
+
+![A photo with a handwritten note, and three boxes being lined up with equal distances](docs/photo.png)
 
 | Light | Ink at 230% |
 |---|---|
@@ -39,12 +46,12 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 | Eraser | `E` or `0` | | Edit text or a label | Double-click, or `Enter` |
 | More shapes | `S` | | Nudge | Arrow keys, with `Shift` for more |
 | Hand | `H` | | Dots on or off | `G` |
-| | | | New board, open a board | `Ctrl` `N`, `Ctrl` `O` |
+| Add a picture | `I` | | New board, open a board | `Ctrl` `N`, `Ctrl` `O` |
 | | | | Name and save, save as | `Ctrl` `S`, `Ctrl` `Shift` `S` |
 | | | | Save as a PNG picture | `Ctrl` `E` |
 | | | | Turn | Drag the round handle |
 
-While drawing or resizing, `Shift` keeps proportions and snaps lines and turning to steps of 15 degrees. `Alt` draws from the middle, or leaves a copy behind when moving.
+While drawing or resizing, `Shift` keeps proportions and snaps lines and turning to steps of 15 degrees. `Alt` draws from the middle, or leaves a copy behind when moving. `Ctrl` while moving or resizing turns off snapping.
 
 ## Build
 
@@ -57,6 +64,10 @@ pwsh tools/measure.ps1   # measures launch time, memory and idle CPU
 pwsh tools/autosave-test.ps1   # checks saving in real windows, in a temporary folder
 pwsh tools/boards-test.ps1     # names, opens and switches boards through the real Windows dialogs
 pwsh tools/export-test.ps1     # saves pictures through the real Windows dialog, in a temporary folder
+pwsh tools/photos-test.ps1     # adds pictures and opens Excalidraw files in real windows
+pwsh tools/paste-test.ps1      # pastes pictures, in a window station with a clipboard of its own
+pwsh tools/imports.ps1   # checks that lyne.exe only needs what comes with Windows
+pwsh tools/release.ps1 0.1.0   # packs lyne.exe and its installer into a zip
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
@@ -64,13 +75,17 @@ pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the i
 
 ## Install
 
+[Download the zip](https://github.com/crz-dev/lyne/releases/latest) and extract it. `lyne.exe` runs as it is. `Install.cmd` also adds it to the Start menu and has `.lyne` files open with it, and `Uninstall.cmd` undoes that. lyne isn't signed, so Windows may warn about it the first time.
+
+From a build of your own:
+
 ```powershell
 pwsh tools/install.ps1              # copies the built lyne.exe to %LOCALAPPDATA%\Programs\lyne and has .lyne files open with it
 pwsh tools/install.ps1 -StartMenu   # also adds it to the Start menu
 pwsh tools/install.ps1 -Remove      # undoes all of that, and leaves your boards alone
 ```
 
-This is for your user only and needs no administrator rights. Run it again after building a newer version.
+All of this is for your user only and needs no administrator rights. Run it again after building a newer version.
 
 ## Layout
 
@@ -90,9 +105,11 @@ A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%
 - Undo starts afresh when you switch boards.
 - If another program changes a board's file while it is open in lyne, lyne's version replaces it.
 - Full redraws at 3440x1440 take about 3 ms with 1,000 shapes on screen, and about 19 ms with 10,000.
-- Text uses the Segoe Print font that comes with Windows. Emoji are not supported.
+- Text uses the Segoe Print font that comes with Windows, and other Windows fonts for Chinese, Japanese and Korean. Emoji and right-to-left scripts are not supported.
+- Pictures can be up to 40 MB each, and those above 16 megapixels are shown at half size or less. The formats are the ones Windows can read, which leaves out SVG. In an Excalidraw file, those show as an empty frame.
+- Excalidraw drawings take on lyne's look: its eight colours, three line widths and its own handwriting. Arrows with several corners become ink that ends in an arrow.
+- A photo covering a 3440x1440 screen takes about 12 ms to redraw while panning.
 - While a window edge is being dragged, new space stays blank until you let go.
-- Running `lyne.exe` needs the Microsoft Visual C++ runtime.
 
 ## License
 

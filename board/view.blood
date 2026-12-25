@@ -28,6 +28,7 @@ priv const HAND: u64 = 2
 priv const MORE: u64 = 6
 priv const TEXT: u64 = 11
 priv const ERASER: u64 = 12
+priv const PHOTO: u64 = 13
 priv const EXTRAS: u64 = 21
 priv const UNDO: u64 = 31
 priv const REDO: u64 = 32
@@ -70,7 +71,7 @@ priv fn button_name(b: Board, id: u64) -> str {
     match id {
         1 => "Select   V", 2 => "Move around   H", 3 => "Rectangle   R", 4 => "Ellipse   O"
         5 => "Diamond   D", 6 => "More shapes   S", 7 => "Arrow   A", 8 => "Line   L"
-        9 => "Pen   P", 10 => "Marker   M", 11 => "Text   T", 12 => "Eraser   E"
+        9 => "Pen   P", 10 => "Marker   M", 11 => "Text   T", 13 => "Add a picture   I", 12 => "Eraser   E"
         21 => "Triangle", 22 => "Hexagon", 23 => "Star", 24 => "Cloud", 25 => "Cylinder", 26 => "Speech bubble"
         31 => "Undo   Ctrl Z", 32 => "Redo   Ctrl Y", 33 => "Zoom out   Ctrl -", 34 => "Back to 100%   Ctrl 0", 35 => "Zoom in   Ctrl +"
         36 => "Dots   G", 37 => if b.light { "Dark" } else { "Light" }
@@ -107,12 +108,16 @@ priv fn style_ids(b: Board) -> Vec<u64> {
     let any = false
     let closed = false
     let lined = false
+    // Photos have no colour or lines to choose.
+    let styled = b.editing != 0u32
     let picked = picked_count(b) > 0u64
     if b.editing != 0u32 { any = true } else if picked {
         any = true
         for i in 0..b.shapes.len() {
             if !b.shapes[i].on { continue }
             let kind = b.shapes[i].kind
+            if kind == .Image { continue }
+            styled = true
             if kind.closed() { closed = true }
             if !kind.inked() && kind != .Text { lined = true }
         }
@@ -123,9 +128,11 @@ priv fn style_ids(b: Board) -> Vec<u64> {
     }
     let ids: Vec<u64> = []
     if !any { return ids }
-    for i in 0..COLORS { ids.push(INKS + i) }
-    ids.push(GAP)
-    for i in 0..3u64 { ids.push(SIZES + i) }
+    if styled || !picked {
+        for i in 0..COLORS { ids.push(INKS + i) }
+        ids.push(GAP)
+        for i in 0..3u64 { ids.push(SIZES + i) }
+    }
     if lined {
         ids.push(GAP)
         for i in 0..3u64 { ids.push(LINES + i) }
@@ -135,7 +142,7 @@ priv fn style_ids(b: Board) -> Vec<u64> {
         for i in 0..3u64 { ids.push(FILLS + i) }
     }
     if picked {
-        ids.push(GAP)
+        if ids.len() > 0u64 { ids.push(GAP) }
         ids.push(DUPLICATE)
         ids.push(DELETE)
     }
@@ -146,7 +153,7 @@ priv fn bars(b: Board) -> Vec<Bar> {
     let k = b.k
     let out: Vec<Bar> = []
     let edge = 14.0 * k
-    let top = Bar { x: 0.0, y: edge, tall: 38.0, wide: 38.0, ids: [1u64, 2u64, GAP, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, GAP, 9u64, 10u64, 11u64, 12u64].to_vec() }
+    let top = Bar { x: 0.0, y: edge, tall: 38.0, wide: 38.0, ids: [1u64, 2u64, GAP, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, GAP, 9u64, 10u64, 11u64, PHOTO, 12u64].to_vec() }
     let top_width = bar_width(top)
     top.x = high((((b.w - top_width * k) * 0.5)).floor(), edge)
     let top_x = top.x
@@ -239,6 +246,7 @@ priv fn press(mut b: Board, id: u64) {
         1 => choose(mut b, .Select)
         2 => choose(mut b, .Hand)
         12 => choose(mut b, .Eraser)
+        13 => ask(mut b, .Photo)
         31 => b.undo()
         32 => b.redo()
         33 => glide_to(mut b, middle, aimed / 1.25)
@@ -413,6 +421,10 @@ priv fn add_shape(b: Board, s: Shape, a: Area, mut scene: ink.Scene) {
     if c.x1 < a.x0 || c.x0 > a.x1 || c.y1 < a.y0 || c.y0 > a.y1 { return }
     let dye = ink_of(b, s.style.color)
     let fade: f32 = if s.fading { 0.25 } else { 1.0 }
+    if s.kind == .Image {
+        add_photo(b, s, fade, c, mut scene)
+        return
+    }
     if s.style.fill == 2u32 && s.kind.closed() && s.area.len() > 2u64 {
         let from = scene.segs.len()
         let p = to_screen(b, s.area[s.area.len() - 1u64])
@@ -436,6 +448,35 @@ priv fn add_shape(b: Board, s: Shape, a: Area, mut scene: ink.Scene) {
         let l = s.letters[i]
         if l.code > 32u32 { add_glyph(b, l.code, to_screen(b, turned(Pt { x: l.x, y: l.y }, m, s.turn)), size, s.turn, dye, fade, a, false, mut scene) }
     }
+}
+
+priv fn add_photo(b: Board, s: Shape, fade: f32, c: Area, mut scene: ink.Scene) {
+    let box = screen_area(b, box_of(s))
+    let .Some(i) = photo_at(b, s.photo) else { return }
+    if b.images[i].levels.len() == 0u64 {
+        // Not read yet, or it can't be: show where it is.
+        add_frame(box, s.turn, 0.7 * b.k, theme(b).faint, fade, mut scene)
+        return
+    }
+    let full = b.images[i].levels[0]
+    // At its own size, line it up with the pixels of the screen: it stays exactly as sharp.
+    if s.turn == 0.0 && (box.x1 - box.x0 - full.w.to_f32()).abs() < 0.5 && (box.y1 - box.y0 - full.h.to_f32()).abs() < 0.5 {
+        let x = std.f32.round(box.x0)
+        let y = std.f32.round(box.y0)
+        box = Area { x0: x, y0: y, x1: x + full.w.to_f32(), y1: y + full.h.to_f32() }
+    }
+    let m = middle(box)
+    let w = high(box.x1 - box.x0, 0.01)
+    let h = high(box.y1 - box.y0, 0.01)
+    let cos = std.f32.cos(s.turn)
+    let sin = if s.turn == 0.0 { 0.0f32 } else { std.f32.sin(s.turn) }
+    if s.turn == 0.0 { cos = 1.0 }
+    scene.prints.push(ink.Print {
+        image: i
+        ux: cos / w, uy: sin / w, u: 0.5 - (m.x * cos + m.y * sin) / w
+        vx: -sin / h, vy: cos / h, v: 0.5 - (m.y * cos - m.x * sin) / h
+    })
+    scene.under.push(ink.Mark { from: 0u64, to: 0u64, ink: 0u32, alpha: fade, print: scene.prints.len(), x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 })
 }
 
 /// Adds lines through `xy` pairs in pixels.
@@ -465,7 +506,7 @@ priv fn add_selection(b: Board, a: Area, mut scene: ink.Scene) {
         let from = scene.segs.len()
         add_path(b, s.path, a, 3.5 * k, mut scene.segs)
         mark(mut scene, from, t.accent, 0.35, false, grown(screen_area(b, s.bounds), 6.0 * k), false)
-        if s.kind == .Text { add_frame(grown(screen_area(b, box_of(s)), 3.0 * k), s.turn, 1.5 * k, t.accent, 0.5, mut scene) }
+        if s.kind.rigid() { add_frame(grown(screen_area(b, box_of(s)), 3.0 * k), s.turn, 1.5 * k, t.accent, 0.5, mut scene) }
     }
     if b.drag == .Lasso && b.strayed {
         let l = screen_area(b, lasso(b))
@@ -476,6 +517,7 @@ priv fn add_selection(b: Board, a: Area, mut scene: ink.Scene) {
         mark(mut scene, from, t.accent, 0.1, true, l, false)
         add_frame(l, 0.0, 0.55 * k, t.accent, 0.8, mut scene)
     }
+    add_guides(b, mut scene)
     if find(b, b.editing) is .Some(i) { add_caret(b, b.shapes[i], t, mut scene) }
     let n = picked_count(b)
     if n == 0u64 { return }
@@ -647,6 +689,11 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
             icon(o, k, [4.0, 6.0, 4.0, 4.0, 16.0, 4.0, 16.0, 6.0], 0.8, c, mut scene)
             icon(o, k, [10.0, 4.0, 10.0, 16.0], 0.8, c, mut scene)
             icon(o, k, [7.5, 16.0, 12.5, 16.0], 0.8, c, mut scene)
+        }
+        13 => {
+            icon(o, k, [3.0, 4.6, 4.2, 3.4, 15.8, 3.4, 17.0, 4.6, 17.0, 15.4, 15.8, 16.6, 4.2, 16.6, 3.0, 15.4, 3.0, 4.6], 0.8, c, mut scene)
+            icon(o, k, [3.4, 14.6, 7.6, 9.6, 11.0, 13.4, 13.0, 11.4, 16.6, 14.8], 0.8, c, mut scene)
+            icon(o, k, [13.2, 7.0, 13.2, 7.0], 1.35, c, mut scene)
         }
         12 => {
             icon(o, k, [7.6, 16.5, 3.4, 12.3, 3.4, 11.3, 11.2, 3.5, 12.2, 3.5, 16.6, 7.9, 16.6, 8.9, 9.0, 16.5, 7.6, 16.5], 0.8, c, mut scene)
@@ -820,7 +867,10 @@ pub fn Board.paint(mut b: Board, mut pixels: Vec<u32>) -> Vec<ink.Block> needs {
         if at.x0 >= at.x1 || at.y0 >= at.y1 { continue }
         let a = Area { x0: at.x0.to_f32(), y0: at.y0.to_f32(), x1: at.x1.to_f32(), y1: at.y1.to_f32() }
         let scene = compose(b, a, false)
+        // Lent to the scene while it is drawn.
+        scene.images = std.mem.replace(mut b.images, [])
         ink.paint(mut pixels, b.w.to_u64(), at, scene)
+        b.images = std.mem.replace(mut scene.images, [])
         out.push(at)
     }
     out
@@ -846,10 +896,15 @@ pub fn Board.picture(mut b: Board) -> Option<Picture> needs { std.tasks.Tasks } 
     let zoom = low(2.0, 6000.0 / high(w, h))
     let shot = Board { shapes: kept, light: b.light, cam: Pt { x: c.x0, y: c.y0 }, zoom, w: high((w * zoom).ceil(), 1.0), h: high((h * zoom).ceil(), 1.0) }
     shot.glyphs = std.mem.replace(mut b.glyphs, Map.new<u32, Glyph>())
+    shot.photos = std.mem.replace(mut b.photos, [])
+    shot.images = std.mem.replace(mut b.images, [])
     let size = Picture { w: shot.w.to_u64(), h: shot.h.to_u64(), pixels: [] }
     size.pixels = Vec.filled<u32>(size.w * size.h, 0u32)
     let scene = compose(shot, Area { x0: 0.0, y0: 0.0, x1: shot.w, y1: shot.h }, true)
+    scene.images = std.mem.replace(mut shot.images, [])
     ink.paint(mut size.pixels, size.w, ink.Block { x0: 0, y0: 0, x1: size.w, y1: size.h }, scene)
     b.glyphs = std.mem.replace(mut shot.glyphs, Map.new<u32, Glyph>())
+    b.photos = std.mem.replace(mut shot.photos, [])
+    b.images = std.mem.replace(mut scene.images, [])
     .Some(size)
 }

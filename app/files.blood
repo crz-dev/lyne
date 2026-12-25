@@ -17,7 +17,7 @@ priv struct Home {
 }
 
 /// A NUL-terminated UTF-16 copy that Windows can keep for the life of the program.
-priv fn wide(s: str) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+pub fn wide(s: str) -> u64 needs { lyne.win.Sys, std.Unsafe } {
     let at = lyne.win.Sys.alloc(0x40u32, (s.len() + 1u64) * 2u64)
     let p = std.ffi.MutPtr.from_raw<u16>(at)
     let n = 0u64
@@ -211,7 +211,7 @@ priv fn rescue(home: Home, b: board.Board, place: board.Place) needs { std.sys.F
 }
 
 /// Does what was asked for. `given` is the file to open, or "" to ask for one. Returns whether the board on screen has just been saved or replaced.
-priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Wanted, given: str, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: Fonts, wanted: board.Wanted, given: str, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
     let auto = is_untitled(home, home.path)
     if wanted == .Save && home.safe && !auto {
         if save(home, b, place) { return true }
@@ -240,7 +240,7 @@ priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Want
         picked = given.clone()
     } else if wanted == .Open {
         let start = if home.path.is_empty() { "" } else { home.path[0u64..name_at(home.path)].clone() }
-        let .Some(path) = ask_where(hwnd, false, "Open a board", "lyne board|*.lyne|", "lyne", "", start) else { return false }
+        let .Some(path) = ask_where(hwnd, false, "Open a board", "Boards|*.lyne;*.excalidraw|", "lyne", "", start) else { return false }
         if home.safe && same_path(path, home.path) { return false }
         picked = path
     }
@@ -250,17 +250,28 @@ priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Want
         return false
     }
     let next = board.Board.new(b.k)
+    let taken = false
     if wanted == .Open {
         let .Some(bytes) = (try std.sys.Fs.read(picked)).ok() else {
             tell(hwnd, "That file couldn't be read. Another program may be using it.")
             return false
         }
-        let .Some(saved) = board.decode(bytes, b.k) else {
-            tell(hwnd, "That file isn't a lyne board, or it is damaged. It hasn't been changed.")
-            return false
+        if board.is_excalidraw(bytes) {
+            // It becomes a new lyne board. The Excalidraw file itself is left alone.
+            if !take_in(mut next, mut fonts, bytes) {
+                tell(hwnd, "This Excalidraw file is damaged. It hasn't been changed.")
+                return false
+            }
+            taken = true
+        } else {
+            let .Some(saved) = board.decode(bytes, b.k) else {
+                tell(hwnd, "That file isn't a board lyne can open, or it is damaged. It hasn't been changed.")
+                return false
+            }
+            next = saved.board
         }
-        next = saved.board
-    } else {
+    }
+    if wanted == .New || taken {
         let .Some(free) = free_name(home.dir) else {
             tell(hwnd, "There is no room for another board without a name.")
             return false
@@ -271,10 +282,18 @@ priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, wanted: board.Want
     let spare = if auto && home.safe && b.is_empty() { home.path.clone() } else { "" }
     home = Home { dir: home.dir.clone(), path: picked }
     b.turn_to(move next)
+    if taken { b.show_all() }
     // A new board gets its file at once, so its name is taken.
-    if wanted == .New { let _ = save(home, b, place) }
+    if wanted == .New || taken { let _ = save(home, b, place) }
     if remember(home.dir, home.path) && !spare.is_empty() { let _ = lyne.win.Sys.remove(wide(spare)) }
     true
+}
+
+/// Fills an empty board from an Excalidraw file, reading the letters it needs first.
+priv fn take_in(mut b: board.Board, mut fonts: Fonts, bytes: [u8]) -> bool needs { lyne.win.Sys, std.Unsafe } {
+    let letters = board.excalidraw_letters(bytes)
+    for i in 0..letters.len() { teach(mut b, mut fonts, letters[i]) }
+    b.add_excalidraw(bytes)
 }
 
 /// Saves what is picked, or the whole board, as a PNG file of the user's choosing.
