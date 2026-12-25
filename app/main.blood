@@ -426,6 +426,12 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
         }
         0x0202 => release(mut b)
         0x0208 => release(mut b)
+        // The right button works as it is let go, like everywhere in Windows.
+        0x0204 | 0x0206 => {}
+        0x0205 => {
+            b.now = m.time.to_f64()
+            b.context(point(m.l))
+        }
         0x02A3 => b.left()
         0x020A => {
             let at = lyne.win.Spot { x: half(m.l, false), y: half(m.l, true) }
@@ -578,6 +584,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     // Something went wrong with the last save.
     let failing = false
     name_window(hwnd, home, false)
+    name_board(mut b, mut session.fonts, home)
     if foreign { session.dropped = given.clone() }
     if !given.is_empty() && !foreign && home.trouble.is_empty() { let _ = remember(home.dir, home.path) }
     if !home.trouble.is_empty() { tell(hwnd, home.trouble) }
@@ -651,12 +658,13 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             let wanted = b.wanted
             b.wanted = .Nothing
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if wanted == .Boards { show_boards(mut b, home, mut session.fonts, place) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
+            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if wanted == .Boards { show_boards(mut b, home, mut session.fonts, place) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
                 // The board on screen and its file agree now.
                 kept = b.edits
                 kept_place = place
                 failing = false
                 name_window(hwnd, home, false)
+                name_board(mut b, mut session.fonts, home)
             }
         }
         read_photos(mut b)

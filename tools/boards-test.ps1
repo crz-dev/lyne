@@ -18,7 +18,8 @@ function Open-App($File) { $script:p = if ($File) { Start-Process $exe "`"$File`
 function Send($m, $w, $x, $y) { [void][LyneProbe]::PostMessage($h, $m, [IntPtr]$w, [IntPtr](([int]$y -shl 16) -bor [int]$x)) }
 function Draw($x, $y) { Send 0x100 0x50 0 0; Send 0x201 1 $x $y; foreach ($i in 1..12) { Send 0x200 1 ($x + $i * 12) ($y + ($i % 4) * 9) }; Send 0x202 0 ($x + 144) $y; Send 0x2A3 0 0 0; Start-Sleep -Milliseconds 60 }
 function Close-App { [void][LyneProbe]::PostMessage($h, 0x10, 0, 0); if (-not $p.WaitForExit(9000)) { $p.Kill(); throw 'did not close' } }
-function Press($n) { $x = 38 + 36 * $n; Send 0x201 1 $x 39; Send 0x202 0 $x 39; Send 0x2A3 0 0 0; Start-Sleep -Milliseconds 250 }
+# The menu, then a new board (0), open a file (1), name and save (2), or all boards (3).
+function Press($n) { $y = 94 + 33 * (0, 2, 3, 1)[$n]; Send 0x201 1 60 39; Send 0x202 0 60 39; Send 0x201 1 90 $y; Send 0x202 0 90 $y; Send 0x2A3 0 0 0; Start-Sleep -Milliseconds 250 }
 function Wait-Dialog([bool]$Open = $true) { $t = [Diagnostics.Stopwatch]::StartNew(); do { Start-Sleep -Milliseconds 50; $d = [Dlg]::Dialog($p.Id) } while (($d -ne [IntPtr]::Zero) -ne $Open -and $t.ElapsedMilliseconds -lt 10000); $d }
 function Answer($path) { $d = Wait-Dialog; if ($d -eq [IntPtr]::Zero) { throw 'no dialog' }; Start-Sleep -Milliseconds 700
   $e = [Dlg]::Edit($d); $script:first = [Dlg]::Text($e); [void][Dlg]::SendMessage($e, 0xC, [IntPtr]0, $path); [void][Dlg]::PostMessage($d, 0x111, [IntPtr]1, [IntPtr]0); Start-Sleep -Milliseconds 900 }
@@ -32,13 +33,13 @@ function Names { (@(Get-ChildItem $data -Name | ? { $_ -ne 'boards.txt' } | Sort
 function Key($c) { Send 0x100 $c 0 0; Send 0x101 $c 0 0; Start-Sleep -Milliseconds 60 }
 try {
   $plan = "$mine\Plän 图.lyne"
-  Open-App; Draw 200 200; Press 2; Answer $plan
+  Open-App; $blank = Get-Print; Draw 200 200; Press 2; Answer $plan
   Check "naming a board (suggested '$first') moves it there" ((Test-Path $plan) -and (Names) -eq 'current.txt')
   Check "the title shows it ($(Title))" ((Title) -eq 'Plän 图 - lyne')
   $size = (Get-Item $plan).Length; Draw 300 320; Start-Sleep -Milliseconds 900; $one = Get-Print
   Check 'it goes on saving itself there' ((Get-Item $plan).Length -gt $size)
-  Press 0; [void](Get-Print)
-  Check "a new board is empty and has no name ($(Names))" ($lit -eq 0 -and (Title) -eq 'lyne' -and (Names) -eq 'board.lyne current.txt')
+  Press 0; $now = Get-Print
+  Check "a new board is empty and has no name ($(Names))" ($now -eq $blank -and (Title) -eq 'lyne' -and (Names) -eq 'board.lyne current.txt')
   Draw 500 420; $two = Get-Print; Press 0
   Check "another new board keeps the last one ($(Names))" ((Names) -eq 'board-2.lyne board.lyne current.txt')
   Press 1; Answer $plan

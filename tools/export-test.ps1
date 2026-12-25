@@ -59,7 +59,7 @@ function Compare-Picture($a, $b) { $m = [Drawing.Bitmap]::new($a); $n = [Drawing
   for ($y = 0; $y -lt [math]::Min($m.Height, $n.Height); $y += 3) { for ($x = 0; $x -lt [math]::Min($m.Width, $n.Width); $x += 3) { $p = $m.GetPixel($x, $y); $q = $n.GetPixel($x, $y); $all++; if ([math]::Abs($p.R - $q.R) + [math]::Abs($p.G - $q.G) + [math]::Abs($p.B - $q.B) -gt 150) { $off++ } } }
   $m.Dispose(); $n.Dispose(); [math]::Round(100 * $off / $all, 2) }
 function Save-As($path) {
-  Send 0x201 1 $export 39; Send 0x202 0 $export 39
+  Send 0x201 1 60 39; Send 0x202 0 60 39; Send 0x201 1 90 226; Send 0x202 0 90 226
   $d = Wait-Dialog; if ($d -eq [IntPtr]::Zero) { throw 'no dialog' }
   Start-Sleep -Milliseconds 700; $e = [Dlg]::Edit($d); $script:first = [Dlg]::Text($e)
   if ($path) { [void][Dlg]::SendMessage($e, 0xC, [IntPtr]0, $path) }
@@ -72,9 +72,8 @@ try {
   while ($h -eq [IntPtr]::Zero -and $sw.ElapsedMilliseconds -lt 15000) { $h = [LyneProbe]::Find($p.Id) }
   if ($h -eq [IntPtr]::Zero) { throw 'no window' }
   Start-Sleep -Milliseconds 400; $b = [LyneProbe]::Grab($h); $w = $b.Width; $tall = $b.Height; $b.Dispose()
-  $export = $w - 14 - 6 - 18 - 72
   # An empty board has nothing to save, and says so.
-  Send 0x201 1 $export 39; Send 0x202 0 $export 39; $d = Wait-Dialog
+  Send 0x201 1 60 39; Send 0x202 0 60 39; Send 0x201 1 90 226; Send 0x202 0 90 226; $d = Wait-Dialog
   Check 'an empty board gets a message' ($d -ne [IntPtr]::Zero -and [Dlg]::Edit($d) -eq [IntPtr]::Zero)
   [void][Dlg]::PostMessage($d, 0x111, [IntPtr]2, [IntPtr]0); [void](Wait-Dialog $false)
   # A box, turned with its handle.

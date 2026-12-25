@@ -546,7 +546,7 @@ test "every button does something sensible and never draws" {
                 if id == GAP { continue }
                 let r = button(b, id)
                 assert hit(b, at((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5)) == id
-                if id != LEVEL && (id < INKS || id >= FILLS) { assert !button_name(b, id).is_empty() }
+                if id != LEVEL && id != STYLE && (id < INKS || id >= FILLS) { assert !button_name(b, id).is_empty() }
             }
         }
         for id in 1..CROP {
@@ -688,6 +688,7 @@ test "Ctrl E and its button ask for a picture" {
     b.key(0x45u64, true, false)
     assert b.wanted == .Picture
     b.wanted = .Nothing
+    press(mut b, MENU)
     let r = button(b, EXPORT)
     click(mut b, middle(r))
     assert b.wanted == .Picture
@@ -702,8 +703,10 @@ test "file keys and buttons, also while typing, which they finish" {
     assert b.wanted == .Save && !b.typing() && b.shapes[0].text.len() == 2u64
     b.key(0x53u64, true, true)
     assert b.wanted == .SaveAs
+    press(mut b, MENU)
     click(mut b, middle(button(b, NEW)))
     assert b.wanted == .New
+    press(mut b, MENU)
     click(mut b, middle(button(b, OPEN)))
     assert b.wanted == .Open
     assert !b.is_empty() && Board.new(1.0).is_empty()

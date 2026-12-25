@@ -189,7 +189,7 @@ pub fn decode(bytes: [u8], k: f32) -> Option<Saved> {
         0 => Tool.Select, 1 => Tool.Hand, 2 => Tool.Eraser, 3 => Tool.Laser
         n => if n >= 16u32 && n < 32u32 && n != 30u32 { Tool.Draw { kind: KINDS[(n - 16u32).to_u64()] } } else { Tool.Select }
     }
-    if b.tool is .Draw { kind } && extra_index(kind) != 99u64 { b.extra = kind }
+    if b.tool is .Draw { kind } && is_stock(kind) { b.extra = kind }
     let look = next(mut r, bytes)
     b.light = (look & 1u32) != 0u32
     b.dots = (look & 2u32) != 0u32

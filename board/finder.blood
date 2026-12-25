@@ -355,10 +355,10 @@ priv fn trimmed(b: Board, v: Vec<u32>, size: f32, room: f32) -> Vec<u32> {
 /// How wide an interface character is.
 priv fn face(b: Board, c: u32) -> f32 { if is_joiner(c) { 0.0 } else { wide(b.glyphs, INTERFACE + c) } }
 
-priv fn say_all(b: Board, v: Vec<u32>, at: Pt, size: f32, ink: u32, a: Area, mut scene: ink.Scene) -> f32 {
+priv fn say_all(b: Board, v: Vec<u32>, at: Pt, size: f32, ink: u32, a: Area, over: bool, mut scene: ink.Scene) -> f32 {
     let x = at.x
     for i in 0..v.len() {
-        add_glyph(b, INTERFACE + v[i], Pt { x, y: at.y }, size * b.k, 0.0, ink, 1.0, a, false, mut scene)
+        add_glyph(b, INTERFACE + v[i], Pt { x, y: at.y }, size * b.k, 0.0, ink, 1.0, a, over, mut scene)
         x += face(b, v[i]) * size * b.k
     }
     x
@@ -413,12 +413,12 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
             say(b, sorry, Pt { x: (p.x0 + p.x1 - said(b, sorry, 12.5) * k) * 0.5, y: (p.y0 + p.y1) * 0.5 }, 12.5, t.faint, a, false, mut scene)
         }
         let room = w / k - 28.0
-        let _ = say_all(b, trimmed(b, b.finder.contents[i].title, 14.0, room), Pt { x: c.x0 + 14.0 * k, y: p.y1 + 24.0 * k }, 14.0, t.plain, a, mut scene)
-        let _ = say_all(b, trimmed(b, underline(b, i, words), 12.0, room), Pt { x: c.x0 + 14.0 * k, y: p.y1 + 43.0 * k }, 12.0, 0xFF8A8A96u32, a, mut scene)
+        let _ = say_all(b, trimmed(b, b.finder.contents[i].title, 14.0, room), Pt { x: c.x0 + 14.0 * k, y: p.y1 + 24.0 * k }, 14.0, t.plain, a, false, mut scene)
+        let _ = say_all(b, trimmed(b, underline(b, i, words), 12.0, room), Pt { x: c.x0 + 14.0 * k, y: p.y1 + 43.0 * k }, 12.0, t.dim, a, false, mut scene)
     }
     if b.finder.hits.len() == 0u64 {
         let none = "No board has that on it."
-        say(b, none, Pt { x: ((b.w - said(b, none, 15.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() }, 15.0, 0xFF7A7A86u32, a, false, mut scene)
+        say(b, none, Pt { x: ((b.w - said(b, none, 15.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() }, 15.0, t.dim, a, false, mut scene)
     }
     // Cards scroll away behind the search field.
     slab(Area { x0: -30.0, y0: -30.0, x1: b.w + 30.0, y1: 80.0 * k }, 0.0, t.paper, mut scene)
@@ -439,7 +439,7 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
     let end = base.x
     if b.finder.query.len() == 0u64 {
         let n = b.finder.cards.len()
-        say(b, if n == 1u64 { "Search your board" } else { "Search ${n} boards" }, Pt { x: base.x + 6.0 * k, y: base.y }, 15.0, t.faint, a, false, mut scene)
+        say(b, if n == 1u64 { "Search your board" } else { "Search ${n} boards" }, Pt { x: base.x + 6.0 * k, y: base.y }, 15.0, t.dim, a, false, mut scene)
     } else {
         // The end of a long search is what is being typed.
         let from = 0u64
@@ -449,7 +449,7 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
             long -= face(b, b.finder.query[from]) * 15.0
             from += 1u64
         }
-        end = say_all(b, b.finder.query[from..b.finder.query.len()].to_vec(), base, 15.0, t.plain, a, mut scene)
+        end = say_all(b, b.finder.query[from..b.finder.query.len()].to_vec(), base, 15.0, t.plain, a, false, mut scene)
     }
     add_line([end + 1.5 * k, s.y0 + 13.0 * k, end + 1.5 * k, s.y1 - 13.0 * k], 0.7 * k, t.accent, 1.0, false, mut scene)
     let x = close_area(b)

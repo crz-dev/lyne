@@ -79,6 +79,11 @@ try {
     [Own]::Put(13, [Text.Encoding]::Unicode.GetBytes("$words`0"), $true); [Own]::Paste($h); [Own]::Put(13, [Text.Encoding]::Unicode.GetBytes("other`0"), $true)
     [void][Own]::PostMessage($h, 0x100, 0x0D, 0); Start-Sleep -Milliseconds 200; [Own]::WithCtrl($h, 0x43); $back = [Own]::Read(); [void][Own]::PostMessage($h, 0x100, 0x1B, 0)
     Check "emoji can be pasted and copied ($back)" ($back -ceq $words)
+    # The same with the right mouse button: Paste on the board, then Copy on the words.
+    function Send($m, $x, $y) { [void][Own]::PostMessage($h, $m, [IntPtr]0, [IntPtr](($y -shl 16) -bor $x)); Start-Sleep -Milliseconds 60 }
+    [Own]::Put(13, [Text.Encoding]::Unicode.GetBytes("by menu`0"), $true); Send 0x204 150 150; Send 0x205 150 150; Send 0x201 180 172; Send 0x202 180 172; Start-Sleep -Milliseconds 300
+    [Own]::Put(13, [Text.Encoding]::Unicode.GetBytes("other`0"), $true); [void][Own]::PostMessage($h, 0x100, 0x0D, 0); Start-Sleep -Milliseconds 200; [Own]::WithCtrl($h, 0x43); $back = [Own]::Read(); [void][Own]::PostMessage($h, 0x100, 0x1B, 0)
+    Check "the right-click menu pastes ($back)" ($back -ceq 'by menu')
     Start-Sleep -Milliseconds 1200; [void][Own]::PostMessage($h, 0x10, 0, 0)
     Check 'lyne survives it all and closes' ((Get-Process -Id $script:app -ErrorAction Ignore | ForEach-Object { $_.WaitForExit(5000) }) -ne $false)
   $all = @(Get-Photos)

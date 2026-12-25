@@ -44,6 +44,8 @@ pub struct Board {
     wanted: Wanted = .Nothing
     /// With `Wanted.Open`: the file to open, or "" to ask for one.
     picked_file: str = ""
+    /// The board's name, empty if it has none. Set it with `call_it`.
+    priv name: Vec<u32> = []
 
     priv dirty: Vec<Area> = []
     /// Where the bars were last drawn.
@@ -106,9 +108,12 @@ pub struct Board {
     priv tip: bool = false
     /// The button under the mouse has been explained or pressed, so it needs no tooltip.
     priv known: bool = false
-    priv more: bool = false
-    /// The shape last picked from the extra shapes.
-    priv extra: Kind = .Star
+    /// What is open on top of the bars, and where, when it was opened with the right mouse button.
+    priv sheet: Sheet = .Nothing
+    priv sheet_free: bool = false
+    priv sheet_at: Pt = Pt {}
+    /// The shape last picked from the shapes.
+    priv extra: Kind = .Rect
     /// Shape an arrow would stick to if let go now.
     priv target: u32 = 0
     /// A zoom or scroll still easing to its end.
@@ -121,7 +126,7 @@ pub struct Board {
 
 /// What was asked for with a button or key that involves files.
 @derive(Copy, Eq, Show)
-pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards }
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -621,8 +626,11 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
     b.glide_zoom = 0.0
     b.glide = Pt {}
     let i = hit(b, p)
+    let open = b.sheet
+    // Outside a list, a click only puts it away. Shapes and styles are for drawing with right after.
+    if open == .Keys || (i == 0u64 && (open == .Main || open == .Tools || open == .Actions)) { close_sheet(mut b); return }
     if i != 0u64 && !grab { press(mut b, i); return }
-    close_more(mut b)
+    close_sheet(mut b)
     let at = b.to_board(p)
     b.from = at
     b.last = at
@@ -853,7 +861,7 @@ priv fn choose(mut b: Board, t: Tool) {
     if t != .Select { unpick(mut b) }
     touch_bars(mut b)
     b.tool = t
-    if t is .Draw { kind } && extra_index(kind) != 99u64 { b.extra = kind }
+    if t is .Draw { kind } && is_stock(kind) { b.extra = kind }
     b.edits += 1u64
     touch_bars(mut b)
 }
@@ -862,9 +870,15 @@ priv fn choose(mut b: Board, t: Tool) {
 priv fn ask(mut b: Board, wanted: Wanted) {
     stop_typing(mut b)
     stop_crop(mut b)
-    close_more(mut b)
+    close_sheet(mut b)
     close_finder(mut b)
     b.wanted = wanted
+}
+
+/// Shows `name` on the menu button; "" for a board without one.
+pub fn Board.call_it(mut b: Board, name: str) {
+    b.name = codes_of(name)
+    touch_bars(mut b)
 }
 
 /// Ends any typing, keeping the text.
@@ -924,10 +938,18 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
     if b.finder.open { finder_key(mut b, code, ctrl); return }
     hide_tip(mut b)
     if code == 0x1Bu64 {
-        if b.drag != .None { cancel(mut b) } else if b.more { close_more(mut b) } else if b.cropping != 0u32 { stop_crop(mut b) } else if b.editing != 0u32 { stop_typing(mut b) } else { unpick(mut b); choose(mut b, .Select) }
+        if b.drag != .None { cancel(mut b) } else if b.sheet != .Nothing { close_sheet(mut b) } else if b.cropping != 0u32 { stop_crop(mut b) } else if b.editing != 0u32 { stop_typing(mut b) } else { unpick(mut b); choose(mut b, .Select) }
         return
     }
     if b.drag != .None { return }
+    // Any other key puts away what is open, and the keys that open something also close it. The
+    // keys held along with others (Shift, Ctrl and Alt) do nothing by themselves.
+    if b.sheet != .Nothing && !(code >= 0x10u64 && code <= 0x12u64) {
+        let again = (b.sheet == .Shapes && code == 0x53u64 && !ctrl) || (b.sheet == .Keys && (code == 0xBFu64 || code == 0x70u64))
+        close_sheet(mut b)
+        if again { return }
+    }
+    if code == 0x70u64 { toggle_sheet(mut b, .Keys); return }
     if ctrl {
         let wanted = match code {
             0x4E => Wanted.New, 0x4F => Wanted.Open, 0x45 => Wanted.Picture, 0x46 => Wanted.Boards
@@ -988,6 +1010,7 @@ pub fn Board.key(mut b: Board, code: u64, ctrl: bool, shift: bool) {
         0x49 => ask(mut b, .Photo)
         0x53 => press(mut b, MORE)
         0x47 => press(mut b, GRID)
+        0xBF => if shift { toggle_sheet(mut b, .Keys) }
         0x2E => b.erase_picked()
         0x08 => b.erase_picked()
         0x25 => nudge(mut b, -step, 0.0)

@@ -10,6 +10,7 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 
 > Early experiment: one window, showing one board at a time.
 
+- **Out of your way.** Eight tools, one menu, and only the options that matter for what is picked. Right-click anything for what can be done with it, and press `?` for every shortcut.
 - **Ink that keeps up.** The line always ends exactly under the pen, and takes about 0.13 ms to redraw per movement with 1,000 shapes on the board. Pen pressure sets the width; with a mouse, speed does.
 - **Draw and hold.** Sketch a rough circle, box, diamond, triangle, line, curve or arrow with the pen, keep still for half a second, and it becomes a proper one. Keep holding and drag to size it. One undo brings your own line back.
 - **Shapes with character.** Rectangles, ellipses, diamonds, triangles, hexagons, stars, clouds, cylinders and speech bubbles, each drawn as one confident pen line. Or choose clean or dashed.
@@ -28,6 +29,8 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 - **Find any board.** `Ctrl` `F` shows them all as small pictures. Type to search their names and the words on them.
 - **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as PNG, SVG or PDF. SVG and PDF stay sharp at any size.
 - **Light and dark.**
+
+![The menu under the board's name, on a light board with a dot grid](docs/menu.png)
 
 ![All boards as small pictures under a search box](docs/finder.png)
 
@@ -61,7 +64,7 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 | Post-it | `N` | | All boards, search | `Ctrl` `F` |
 | Laser pointer | `K` | | Lock, unlock | `Ctrl` `L` |
 | | | | Crop a selected picture | `C`, then `Enter` |
-| | | | Name and save, save as | `Ctrl` `S`, `Ctrl` `Shift` `S` |
+| All shortcuts | `?` or `F1` | | Name and save, save as | `Ctrl` `S`, `Ctrl` `Shift` `S` |
 | | | | Save as PNG, SVG or PDF | `Ctrl` `E` |
 | | | | Turn | Drag the round handle |
 
@@ -82,7 +85,7 @@ pwsh tools/photos-test.ps1     # adds pictures and opens Excalidraw files in rea
 pwsh tools/hold-test.ps1       # draws rough shapes and holds still, at the pace of a hand
 pwsh tools/paste-test.ps1      # pastes pictures, in a window station with a clipboard of its own
 pwsh tools/imports.ps1   # checks that lyne.exe only needs what comes with Windows
-pwsh tools/release.ps1 0.3.0   # packs lyne.exe and its installer into a zip
+pwsh tools/release.ps1 0.4.0   # packs lyne.exe and its installer into a zip
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye

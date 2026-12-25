@@ -32,8 +32,9 @@ pub struct Image { levels: Vec<Level> = [] }
 @derive(Copy)
 pub struct Print { image: u64, u: f32, ux: f32, uy: f32, v: f32, vx: f32, vy: f32, u0: f32 = 0.0, v0: f32 = 0.0, u1: f32 = 1.0, v1: f32 = 1.0 }
 
-/// Everything on screen, back to front: `dots`, `under`, `panels`, `over`.
-pub struct Scene { paper: u32 = 0xFF000000, dots: Dots = Dots {}, segs: Vec<Seg> = [], under: Vec<Mark> = [], panels: Vec<Panel> = [], over: Vec<Mark> = [], images: Vec<Image> = [], prints: Vec<Print> = [] }
+/// Everything on screen, back to front: `coarse` and `dots`, `under`, `panels`, `over`. Panels from
+/// number `low_panels` on, and then marks of `over` from `low_over` on, go on top of all that.
+pub struct Scene { low_panels: u64 = 0xFFFFFFFF, low_over: u64 = 0xFFFFFFFF, coarse: Dots = Dots {}, paper: u32 = 0xFF000000, dots: Dots = Dots {}, segs: Vec<Seg> = [], under: Vec<Mark> = [], panels: Vec<Panel> = [], over: Vec<Mark> = [], images: Vec<Image> = [], prints: Vec<Print> = [] }
 
 /// A block of pixels: columns `x0..x1`, rows `y0..y1`.
 @derive(Copy, Eq, Show)
@@ -367,6 +368,7 @@ pub fn band(mut rows: [u32], w: u64, top: u64, x0: u64, x1: u64, scene: Scene, p
         }
     }
     dots(mut rows, w, top, x0, x1, scene.dots)
+    dots(mut rows, w, top, x0, x1, scene.coarse)
     for i in 0..picks.len() {
         let m = scene.under[picks[i].to_u64()]
         if m.print == 0u64 { mark(mut rows, w, top, x0, x1, scene.segs, m, mut cover) } else {
@@ -374,8 +376,12 @@ pub fn band(mut rows: [u32], w: u64, top: u64, x0: u64, x1: u64, scene: Scene, p
             print(mut rows, w, top, x0, x1, scene.images[p.image], p, m)
         }
     }
-    for i in 0..scene.panels.len() { panel(mut rows, w, top, x0, x1, scene.panels[i]) }
-    for i in 0..scene.over.len() { mark(mut rows, w, top, x0, x1, scene.segs, scene.over[i], mut cover) }
+    let p = std.num.min(scene.low_panels, scene.panels.len())
+    let o = std.num.min(scene.low_over, scene.over.len())
+    for i in 0..p { panel(mut rows, w, top, x0, x1, scene.panels[i]) }
+    for i in 0..o { mark(mut rows, w, top, x0, x1, scene.segs, scene.over[i], mut cover) }
+    for i in p..scene.panels.len() { panel(mut rows, w, top, x0, x1, scene.panels[i]) }
+    for i in o..scene.over.len() { mark(mut rows, w, top, x0, x1, scene.segs, scene.over[i], mut cover) }
 }
 
 /// Redraws one block of a `w`-wide frame. Big blocks are spread over the available cores.

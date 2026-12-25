@@ -99,6 +99,13 @@ priv fn name_window(hwnd: u64, home: Home, failing: bool) needs { lyne.win.Sys, 
     let _ = lyne.win.Sys.title(hwnd, wide(title))
 }
 
+/// Puts the board's name on the menu button.
+priv fn name_board(mut b: board.Board, mut fonts: Fonts, home: Home) needs { lyne.win.Sys, std.Unsafe } {
+    let name = if is_untitled(home, home.path) || home.path.is_empty() { "" } else { name_of(home.path) }
+    for c in name.chars() { teach(mut b, mut fonts, board.INTERFACE + c) }
+    b.call_it(name)
+}
+
 // ---- Saving and opening ----
 
 /// lyne's folder. `LYNE_DATA` overrides it, which the test scripts use to stay away from real

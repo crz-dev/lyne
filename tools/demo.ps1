@@ -28,13 +28,16 @@ function Curve([scriptblock]$f, [int]$n = 60) { $xy = foreach ($i in 0..$n) { & 
 function Key([int]$code) { Send 0x100 $code 0 0; Send 0x101 $code 0 0; Start-Sleep -Milliseconds 15 }
 function Write-Text($text) { foreach ($c in $text.ToCharArray()) { if ($c -eq "`n") { Key 13 } else { [void][LyneProbe]::PostMessage($h, 0x102, [IntPtr][int]$c, [IntPtr]0) } }; Start-Sleep -Milliseconds 40 }
 function Label($text) { Key 13; Write-Text $text; Key 27 }
-# Clicks a style button: 'ink' 0-7, 'size', 'line' or 'fill' 0-2. The bar's width depends on which groups it shows.
-function Look($what, [int]$n, [bool]$Lined = $true, [bool]$Closed = $true, [bool]$Picked = $false) {
-  $wide = 12 + 216 + 13 + 96 + $(if ($Lined) { 109 }) + $(if ($Closed) { 109 }) + $(if ($Picked) { 109 })
-  $x = [math]::Floor(($w - $wide) / 2) + 6
-  $x += switch ($what) { 'ink' { 27 * $n + 13 } 'size' { 229 + 32 * $n + 16 } 'line' { 338 + 32 * $n + 16 } 'fill' { 338 + $(if ($Lined) { 109 }) + 32 * $n + 16 } }
-  Click $x ($tall - 36)
+# Chooses a style: 'ink' 0-7, 'size', 'line' or 'fill' 0-2. Shapes and lines have the last three behind a button.
+function Look($what, [int]$n, [bool]$Lined = $true, [bool]$Closed = $true) {
+  $x = [math]::Floor(($w - (241 + $(if ($Lined) { 66 } else { 96 }))) / 2) + 6
+  if ($what -eq 'ink') { Click ($x + 27 * $n + 13) ($tall - 36); return }
+  if (-not $Lined) { Click ($x + 229 + 32 * $n + 16) ($tall - 36); return }
+  $x += 229 + 33; $rows = $(if ($Closed) { 3 } else { 2 }); $row = switch ($what) { 'size' { 0 } 'line' { 1 } 'fill' { 2 } }
+  Click $x ($tall - 36); Click ($x + 112 - 10 - 38 * (3 - $n) + 19) ($tall - 52 - 14 - 16 - 38 * $rows + 8 + 38 * $row + 19); Click $x ($tall - 36)
 }
+# Picks one of the shapes, from left to right.
+function Shape([int]$n) { Key 0x53; Click ([math]::Floor(($w - 342) / 2) - 76 + 38 * $n + 19) 97 }
 function Shoot($path) { Start-Sleep -Milliseconds 250; $b = [LyneProbe]::Grab($h); $b.Save($path); $b.Dispose() }
 Start-Sleep -Milliseconds 400
 $b = [LyneProbe]::Grab($h); $w = $b.Width; $tall = $b.Height; $b.Dispose()
@@ -52,10 +55,9 @@ Stroke 340,245,515,240; Key 0x41; Stroke 705,240,870,245
 Key 0x41; Stroke 950,325,610,300; Stroke 780,342,790,410
 Key 0x1B; Key 0x54; Click 820 440; Write-Text 'not yet'; Key 27
 # Extra shapes
-Key 0x53; $bar = [math]::Floor(($w - 608) / 2); $row = [math]::Floor($bar + 228 - 120)
-Click ($row + 6 + 38*3 + 19) 97; Look ink 7; Look fill 2; Stroke 130,430,330,560; Label 'cloud'; Stroke 230,402,206,405
-Key 0x53; Click ($row + 6 + 38*4 + 19) 97; Look ink 4; Look fill 0; Stroke 400,430,520,570
-Key 0x53; Click ($row + 6 + 38*2 + 19) 97; Look ink 2; Look fill 2; Stroke 980,430,1090,540; Stroke 1035,402,1062,408
+Shape 6; Look ink 7; Look fill 2; Stroke 130,430,330,560; Label 'cloud'; Stroke 230,402,206,405
+Shape 7; Look ink 4; Look fill 0; Stroke 400,430,520,570
+Shape 5; Look ink 2; Look fill 2; Stroke 980,430,1090,540; Stroke 1035,402,1062,408
 # Marker, then pen
 Key 0x4D; Look ink 4 $false $false; Stroke 610,508,800,504
 Key 0x50; Look ink 0 $false $false
@@ -67,14 +69,14 @@ Send 0x200 0 600 380
 Shoot $Shot
 # Undo everything from the toolbar, redo it all: the picture must come back exactly.
 $a = [LyneProbe]::Grab($h)
-$undo = 14 + 6 + 32 + 54 + 32 + 13 + 16
+$undo = 14 + 6 + 17
 1..60 | % { Send 0x201 1 $undo ($tall - 36); Send 0x202 0 $undo ($tall - 36) }; Start-Sleep -Milliseconds 300; $u = [LyneProbe]::Grab($h)
-1..60 | % { Send 0x201 1 ($undo + 32) ($tall - 36); Send 0x202 0 ($undo + 32) ($tall - 36) }; Key 0x1B; Send 0x200 0 600 380; Start-Sleep -Milliseconds 300; $r = [LyneProbe]::Grab($h)
+1..60 | % { Send 0x201 1 ($undo + 34) ($tall - 36); Send 0x202 0 ($undo + 34) ($tall - 36) }; Key 0x1B; Send 0x200 0 600 380; Start-Sleep -Milliseconds 300; $r = [LyneProbe]::Grab($h)
 function Compare-Shot($m, $n) { $c = 0; for ($y = 0; $y -lt $m.Height; $y += 2) { for ($x = 0; $x -lt $m.Width; $x += 2) { if ($m.GetPixel($x, $y) -ne $n.GetPixel($x, $y)) { $c++ } } }; $c }
 "undo changed $(Compare-Shot $a $u) sampled pixels; undo + redo left $(Compare-Shot $a $r) different"
 # Picked: a move takes the arrow along.
 Key 0x56; Stroke 610,190,640,215; Send 0x200 0 600 390; Shoot ($Shot -replace '\.png$', '-picked.png')
-Key 0x1B; Click ($w - 14 - 6 - 18) 39; Send 0x200 0 600 390; Shoot ($Shot -replace '\.png$', '-light.png'); Click ($w - 14 - 6 - 18) 39; Send 0x200 0 600 390
+Key 0x1B; Click 60 39; Click 90 303; Send 0x200 0 600 390; Shoot ($Shot -replace '\.png$', '-light.png'); Click 60 39; Click 90 303; Send 0x200 0 600 390
 # Ctrl + wheel, both ways, over the middle of the window, then a plain scroll.
 Add-Type -Name N -Namespace W -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; } [DllImport("user32")] public static extern bool ClientToScreen(IntPtr h, ref P p);'
 $q = New-Object W.N+P; $q.X = 590; $q.Y = 480; [void][W.N]::ClientToScreen($h, [ref]$q)

@@ -24,7 +24,7 @@ function Draw-All {
 }
 function Grab { Start-Sleep -Milliseconds 200; [LyneProbe]::Grab($h) }
 function Compare-Shot($m, $o) { $c = 0; for ($y = 80; $y -lt $m.Height - 90; $y += 2) { for ($x = 0; $x -lt $m.Width; $x += 2) { if ($m.GetPixel($x, $y) -ne $o.GetPixel($x, $y)) { $c++ } } }; $c }
-$undo = 14 + 6 + 32 + 54 + 32 + 13 + 16; $b = Grab; $low = $b.Height - 36; $b.Dispose()
+$undo = 14 + 6 + 17; $b = Grab; $low = $b.Height - 36; $b.Dispose()
 function Undo($times) { foreach ($i in 1..$times) { Send 0x201 1 $undo $low; Send 0x202 0 $undo $low }; Send 0x200 0 600 640 }
 Draw-All; Send 0x200 0 600 640; $rough = Grab; Undo 7; $blank = Grab
 $script:hold = 720; Draw-All; Send 0x200 0 600 640; $tidy = Grab

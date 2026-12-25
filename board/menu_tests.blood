@@ -1,0 +1,187 @@
+namespace board
+
+priv fn center(a: Area) -> Pt { Pt { x: (a.x0 + a.x1) * 0.5, y: (a.y0 + a.y1) * 0.5 } }
+
+test "every sheet fits the window, redraws exactly, and does what it says" {
+    provide { std.tasks.PoolTasks } {
+        for size in [at(1000.0, 640.0), at(684.0, 400.0)] {
+            for sheet in [Sheet.Main, Sheet.Shapes, Sheet.Tools, Sheet.Look, Sheet.Actions, Sheet.Keys] {
+                let b = fresh()
+                b.resize(size.x, size.y)
+                b.call_it("A board with quite a long name to it")
+                let px = Vec.filled<u32>((size.x * size.y).to_u64(), 0u32)
+                draw(mut b, .Rect, at(300.0, 200.0), at(420.0, 280.0))
+                assert stale(mut b, mut px) == 0u64
+                let before = drawn(b)
+                toggle_sheet(mut b, sheet)
+                assert stale(mut b, mut px) == 0u64
+                let a = sheet_area(b)
+                assert a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= size.x && a.y1 <= size.y
+                let all = spots(b)
+                assert all.len() > 0u64 || sheet == .Shapes || sheet == .Keys
+                for i in 0..all.len() {
+                    if all[i].id == GAP { continue }
+                    let p = center(all[i].at)
+                    assert hit(b, p) == all[i].id
+                    assert !button_name(b, all[i].id).is_empty()
+                    b.moved(p)
+                    assert b.pointer(false) == 2u64 && stale(mut b, mut px) == 0u64
+                    // It lights up.
+                    let edge = px[p.y.to_u64() * size.x.to_u64() + all[i].at.x0.to_u64() + 4u64]
+                    assert edge == theme(b).hover || edge == theme(b).soft
+                    b.show_tip()
+                    assert stale(mut b, mut px) == 0u64
+                }
+                // Along the bars with it open.
+                for x in 0..24u64 { b.moved(at(20.0 + x.to_f32() * 28.0, 39.0)); assert stale(mut b, mut px) == 0u64 }
+                for x in 0..24u64 { b.moved(at(20.0 + x.to_f32() * 28.0, size.y - 36.0)); assert stale(mut b, mut px) == 0u64 }
+                b.key(0x1Bu64, false, false)
+                assert b.sheet == .Nothing && picked_count(b) == 1u64 && stale(mut b, mut px) == 0u64
+                assert drawn(b) == before
+                // Every choice, each on a board of its own.
+                for i in 0..all.len() {
+                    if all[i].id == GAP { continue }
+                    let c = fresh()
+                    c.resize(size.x, size.y)
+                    draw(mut c, .Rect, at(300.0, 200.0), at(420.0, 280.0))
+                    toggle_sheet(mut c, sheet)
+                    let there = button(c, all[i].id)
+                    click(mut c, center(there))
+                    assert c.sheet == (if sheet == .Look { Sheet.Look } else if all[i].id == KEYS { Sheet.Keys } else { Sheet.Nothing })
+                    assert c.shapes.len() == (if all[i].id == DELETE { 0u64 } else if all[i].id == DUPLICATE { 2u64 } else { 1u64 })
+                    assert stale(mut c, mut px) == 0u64
+                }
+            }
+        }
+    }
+}
+
+test "the bars stay apart at every width, whatever is picked" {
+    for w in [684.0f32, 760.0, 900.0, 1200.0, 2400.0] {
+        for kind in [Kind.Rect, Kind.Arrow, Kind.Pen, Kind.Note, Kind.Text] {
+            let b = fresh()
+            b.resize(w, 500.0)
+            b.call_it("A board with quite a long name to it")
+            use_tool(mut b, kind)
+            for _ in 0..2u64 {
+                let all = bars(b)
+                for i in 0..all.len() {
+                    let a = bar_area(b, all[i])
+                    assert a.x0 >= 0.0 && a.x1 <= w
+                    for j in 0..i {
+                        let c = bar_area(b, all[j])
+                        assert a.x0 >= c.x1 || a.x1 <= c.x0 || a.y0 >= c.y1 || a.y1 <= c.y0
+                    }
+                }
+                draw(mut b, kind, at(300.0, 200.0), at(420.0, 280.0))
+                b.key(0x1Bu64, false, false)
+                b.key(0x41u64, true, false)
+            }
+        }
+    }
+}
+
+test "a click beside a menu only closes it, but one beside the shapes draws" {
+    let b = fresh()
+    press(mut b, MENU)
+    click(mut b, at(500.0, 400.0))
+    assert b.sheet == .Nothing && b.shapes.len() == 0u64
+    press(mut b, MORE)
+    click(mut b, middle(button(b, 23u64)))
+    assert b.sheet == .Nothing && b.tool == Tool.Draw { kind: Kind.Star }
+    // The button now stands for the star.
+    choose(mut b, .Select)
+    press(mut b, MORE)
+    assert b.tool == Tool.Draw { kind: Kind.Star } && b.sheet == .Shapes
+    drag(mut b, at(500.0, 300.0), at(600.0, 400.0))
+    assert b.sheet == .Nothing && b.shapes.len() == 1u64 && b.shapes[0].kind == .Star
+}
+
+test "keys put sheets away, and the ones that open them also close them" {
+    let b = fresh()
+    b.key(0x53u64, false, false)
+    assert b.sheet == .Shapes
+    b.key(0x53u64, false, false)
+    assert b.sheet == .Nothing
+    b.key(0x10u64, false, true)
+    b.key(0xBFu64, false, true)
+    assert b.sheet == .Keys
+    b.key(0x10u64, false, true)
+    assert b.sheet == .Keys
+    b.key(0xBFu64, false, true)
+    assert b.sheet == .Nothing
+    b.key(0x70u64, false, false)
+    assert b.sheet == .Keys
+    b.key(0x50u64, false, false)
+    assert b.sheet == .Nothing && b.tool == Tool.Draw { kind: Kind.Pen }
+    // While writing, a question mark is just that.
+    b.key(0x54u64, false, false)
+    click(mut b, at(500.0, 300.0))
+    b.key(0xBFu64, false, true)
+    assert b.sheet == .Nothing && b.typing()
+}
+
+test "the right button picks what is there and offers what fits" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(200.0, 200.0), at(300.0, 280.0))
+        draw(mut b, .Rect, at(600.0, 200.0), at(700.0, 280.0))
+        b.key(0x1Bu64, false, false)
+        b.context(at(200.0, 240.0))
+        assert b.sheet == .Actions && picked_count(b) == 1u64 && b.shapes[0].on && stale(mut b, mut px) == 0u64
+        assert !on_sheet(b, GROUP) && on_sheet(b, FRONT)
+        // On to the other one, then beside both.
+        b.context(at(600.0, 240.0))
+        assert b.shapes[1].on && !b.shapes[0].on && stale(mut b, mut px) == 0u64
+        b.context(at(450.0, 500.0))
+        assert picked_count(b) == 0u64 && on_sheet(b, ALL) && stale(mut b, mut px) == 0u64
+        click(mut b, center(button(b, ALL)))
+        assert picked_count(b) == 2u64
+        // Both stay picked, wherever within them it is.
+        b.context(at(600.0, 240.0))
+        assert picked_count(b) == 2u64 && on_sheet(b, GROUP) && !on_sheet(b, UNGROUP)
+        click(mut b, center(button(b, GROUP)))
+        assert b.shapes[0].group != 0u32 && b.shapes[0].group == b.shapes[1].group
+        b.context(at(600.0, 240.0))
+        assert on_sheet(b, UNGROUP) && !on_sheet(b, GROUP)
+        click(mut b, center(button(b, COPY)))
+        assert b.wanted == .Copy && b.sheet == .Nothing && stale(mut b, mut px) == 0u64
+        // Something locked can be unlocked this way.
+        b.key(0x4Cu64, true, false)
+        b.key(0x1Bu64, false, false)
+        b.context(at(200.0, 240.0))
+        assert is_held(b) && on_sheet(b, LOCK) && !on_sheet(b, DELETE)
+        click(mut b, center(button(b, LOCK)))
+        assert !is_held(b) && stale(mut b, mut px) == 0u64
+        // In the corner it opens the other way.
+        b.context(at(995.0, 560.0))
+        let a = sheet_area(b)
+        assert a.x1 <= 1000.0 && a.y1 <= 640.0
+        // On words being written, it is about those.
+        b.key(0x1Bu64, false, false)
+        b.double(at(250.0, 240.0))
+        write(mut b, "hello")
+        b.context(at(250.0, 240.0))
+        assert b.typing() && on_sheet(b, PASTE) && !on_sheet(b, DELETE) && stale(mut b, mut px) == 0u64
+        click(mut b, center(button(b, PASTE)))
+        assert b.wanted == .Paste && b.typing()
+    }
+}
+
+test "dots thin out smoothly while zooming" {
+    let b = fresh()
+    let z: f32 = 3.0
+    let was: Option<ink.Scene> = .None
+    while z > 0.12 {
+        b.zoom = z
+        let s = compose(b, Area { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 }, false)
+        assert s.dots.step >= 13.0 && s.coarse.step == s.dots.step * 4.0
+        if was is .Some(old) {
+            // When the spacing changes, the old fine dots had already faded away.
+            if s.dots.step > old.dots.step { assert ((old.dots.ink & 0xFFu32).to_f32() - (old.paper & 0xFFu32).to_f32()).abs() < 3.0 }
+        }
+        was = .Some(s)
+        z *= 0.99
+    }
+}
