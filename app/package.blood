@@ -7,7 +7,7 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["*"]
         windows: Link {
-            libs: ["user32", "gdi32", "dwmapi", "ole32", "windowscodecs"]
+            libs: ["user32", "gdi32", "dwmapi", "ole32", "windowscodecs", "oleaut32"]
         }
     } }
 }

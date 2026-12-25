@@ -324,8 +324,9 @@ priv fn copy_picture(hwnd: u64, mut b: board.Board) needs { lyne.win.Sys, std.Un
 /// What has to be remembered from one message to the next.
 /// `dropped` is a board to open that was dropped onto the window, or "", and `lead` the first half of
 /// a typed character that comes in two. `found` is set when the last click was among the cards of
-/// all boards: the second half of a double click there must not land on the board it opened.
-priv struct Session { dropped: str = "", lead: u32 = 0, fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0, found: bool = false }
+/// all boards or on a link: the second half of a double click there must not land on the board it
+/// opened. `trail` leads back over the links that were followed.
+priv struct Session { dropped: str = "", lead: u32 = 0, fonts: Fonts = Fonts {}, last: board.Trail = board.Trail {}, copied_at: u32 = 0, resting: u64 = 0, found: bool = false, words: Words = Words {}, trail: Vec<board.Link> = [] }
 
 /// The signed 16-bit halves Windows packs mouse positions into.
 priv fn half(l: i64, high: bool) -> i32 {
@@ -423,9 +424,15 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
             s.last = board.Trail { x: m.x, y: m.y, time: m.time }
             b.now = m.time.to_f64()
             if m.kind == 0x0203u32 { b.double(point(m.l)) } else { b.down(point(m.l), space || m.kind == 0x0207u32) }
+            if b.wanted == .Follow { s.found = true }
             if b.busy() { let _ = lyne.win.Sys.capture(hwnd) }
         }
-        0x0202 => release(mut b)
+        0x0202 => {
+            release(mut b)
+            if b.wanted == .Open { s.found = true }
+        }
+        // The extra button for going back, on many mice.
+        0x020B => if (m.w >> 16u64) == 1u64 && !b.busy() && !b.finding() { b.settle(); b.wanted = .Return }
         0x0208 => release(mut b)
         // The right button works as it is let go, like everywhere in Windows.
         0x0204 | 0x0206 => {}
@@ -461,7 +468,14 @@ priv fn input(hwnd: u64, mut b: board.Board, mut s: Session, m: lyne.win.Msg) ->
         }
         0x0101 => {}
         // Alt on its own would open the window menu.
-        0x0104 | 0x0105 => { return m.w == 0x12u64 }
+        0x0104 | 0x0105 => {
+            if m.kind == 0x0104u32 && m.w == 0x25u64 && !b.busy() && !b.finding() {
+                b.settle()
+                b.wanted = .Return
+                return true
+            }
+            return m.w == 0x12u64
+        }
         _ => { return false }
     }
     // Names for frames, before the first one is drawn.
@@ -568,6 +582,7 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let foreign = has_ending(given, ".excalidraw") || has_ending(given, ".excalidrawlib")
     let (saved, home) = first_board(k, if foreign || fresh { "" } else { given })
     let b = saved.board
+    if b.id == 0u64 { b.id = new_number() }
     let place = saved.place
     if place.right > place.left && place.bottom > place.top {
         // Windows moves this back on screen if that display is gone.
@@ -610,6 +625,8 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
     let waiting = false
     // Whether the timer that notices a resting pen is running.
     let watching = false
+    // Whether the timer that brings an old board to a blank one is running.
+    let musing = false
     // Something went wrong with the last save.
     let failing = false
     name_window(hwnd, home, false)
@@ -632,7 +649,13 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
         if b.next_card().is_some() {
             // Read the next board for its card, unless something else is waiting.
             more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
-            if !more { read_card(mut b, mut session.fonts) }
+            if !more { read_card(mut b, mut session.fonts, mut session.words) }
+            clock = 0u64
+            if !more && b.gliding() { b.step(16.0) }
+        } else if words_busy(session.words) {
+            // Read a piece of a picture or some handwriting, unless something else is waiting.
+            more = lyne.win.Sys.peek(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32
+            if !more { study(mut b, mut session.words, mut session.fonts, home.dir) }
             clock = 0u64
             if !more && b.gliding() { b.step(16.0) }
         } else if b.gliding() {
@@ -654,6 +677,10 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
             if m.kind == 0x0113u32 {
                 if m.w == 3u64 {
                     b.rested(m.time.to_f64())
+                } else if m.w == 4u64 {
+                    let _ = lyne.win.Sys.stop_timer(hwnd, 4u64)
+                    musing = false
+                    if b.may_recall() { recall(mut b, home, mut session.fonts) }
                 } else if m.w == 2u64 {
                     let _ = lyne.win.Sys.stop_timer(hwnd, 2u64)
                     session.resting = 0u64
@@ -693,8 +720,18 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
         if running && b.wanted != .Nothing {
             let wanted = b.wanted
             b.wanted = .Nothing
+            let link = std.mem.replace(mut b.picked_link, board.Link {})
+            let here = board.Link { id: b.id, name: codes_of(name_of(home.path)) }
+            let back = wanted == .Return
+            if back { link = (try session.trail.pop()).ok() ?? board.Link {} }
+            let follows = wanted == .Follow || back
+            if follows {
+                wanted = .Nothing
+                path = if link.id == 0u64 || link.id == b.id { "" } else { find_board(home, link) }
+                if !path.is_empty() { wanted = .Open } else if link.id != 0u64 && link.id != b.id { tell(hwnd, "The board this leads to can't be found. It may have been deleted, or be on a drive that isn't connected.") }
+            }
             refresh(hwnd, mut b, mut pixels)
-            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Snip { snip_here(hwnd, mut b) } else if wanted == .Library { show_library(mut b, home, mut session.fonts, "") } else if wanted == .Keep { keep_shape(hwnd, mut b, home, mut session.fonts) } else if wanted == .Insert { insert_shape(hwnd, mut b, path) } else if wanted == .Frames { save_frames(hwnd, mut b, home) } else if wanted == .Discard && b.on_shelf() { discard_shape(hwnd, mut b) } else if wanted == .Rename && b.on_shelf() {
+            if wanted == .Copy { clipboard_key(hwnd, mut b, mut session, 0x43u64) } else if wanted == .Cut { clipboard_key(hwnd, mut b, mut session, 0x58u64) } else if wanted == .Paste { clipboard_key(hwnd, mut b, mut session, 0x56u64) } else if wanted == .CopyPicture { copy_picture(hwnd, mut b) } else if wanted == .Picture { save_picture(hwnd, mut b) } else if wanted == .Snip { snip_here(hwnd, mut b) } else if wanted == .Linked { link_board(hwnd, mut b, mut session.fonts, path) } else if wanted == .Library { show_library(mut b, home, mut session.fonts, "") } else if wanted == .Keep { keep_shape(hwnd, mut b, home, mut session.fonts) } else if wanted == .Insert { insert_shape(hwnd, mut b, path) } else if wanted == .Frames { save_frames(hwnd, mut b, home) } else if wanted == .Discard && b.on_shelf() { discard_shape(hwnd, mut b) } else if wanted == .Rename && b.on_shelf() {
                 rename_shape(hwnd, mut b)
                 for i in 0..b.card_count() { for c in b.card_title(i) { teach(mut b, mut session.fonts, board.INTERFACE + c) } }
             } else if wanted == .Rename {
@@ -706,27 +743,39 @@ priv fn run() -> u8 needs { lyne.win.Sys, std.Unsafe, std.tasks.Tasks, std.sys.F
                 }
                 for i in 0..b.card_count() { for c in b.card_title(i) { teach(mut b, mut session.fonts, board.INTERFACE + c) } }
             } else if wanted == .Discard {
-                if discard_board(hwnd, mut b, mut home, mut session.fonts, place) {
+                if discard_board(hwnd, mut b, mut home, mut session.fonts, mut session.words, place) {
                     kept = b.edits
                     kept_place = place
                     failing = false
                     name_window(hwnd, home, false)
                     name_board(mut b, mut session.fonts, home)
                 }
-            } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if wanted == .Boards { show_boards(mut b, home, mut session.fonts, place) } else if see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
+            } else if wanted == .Photo { choose_photo(hwnd, mut b) } else if wanted == .Boards || wanted == .Link {
+                show_boards(mut b, home, mut session.fonts, mut session.words, place)
+                if wanted == .Link { b.show_links() }
+            } else if wanted != .Nothing && see_to(hwnd, mut b, mut home, mut session.fonts, wanted, path, place) {
                 // The board on screen and its file agree now.
                 kept = b.edits
                 kept_place = place
                 failing = false
                 name_window(hwnd, home, false)
                 name_board(mut b, mut session.fonts, home)
+                // Any other way to another board ends the trail.
+                if follows { if !back { session.trail.push(here) } } else if wanted != .Save && wanted != .SaveAs { session.trail.clear() }
             }
+            b.offer_return(session.trail.len() > 0u64)
         }
         if running && anew {
             b.key(0x50u64, false, false)
             if left { take_shot(hwnd, mut b, home.dir) }
         }
         read_photos(mut b)
+        if running && words_busy(session.words) && !b.finding() { stop_words(mut session.words, home.dir) }
+        // A blank board has room for an old one, once the first moments have passed.
+        if running && !musing && b.may_recall() {
+            musing = true
+            let _ = lyne.win.Sys.timer(hwnd, 4u64, 700u32, 0u64)
+        }
         // Notice when the pen comes to rest at the end of a stroke.
         if running && b.resting() != watching {
             watching = !watching

@@ -1,0 +1,328 @@
+/// Reads the words in pictures and handwriting, with what comes with Windows: the text recognition
+/// behind Windows.Media.Ocr and the recognisers for pens. Both work on this PC alone. Nothing here is
+/// loaded before the first picture or line needs it.
+namespace lyne.reader
+
+/// `text` and `ink` tell whether each kind of reading has been set up: 0 not yet, 1 ready, 2 not on
+/// this PC. The rest are functions and objects of Windows.
+pub struct Reader {
+    /// Memory for the values of a call, and for what comes back.
+    priv room: u64 = 0
+    priv text: u64 = 0
+    priv engine: u64 = 0
+    priv bitmaps: u64 = 0
+    priv buffers: u64 = 0
+    priv most: u64 = 0
+    priv new_string: u64 = 0
+    priv drop_string: u64 = 0
+    priv string_at: u64 = 0
+    priv ink: u64 = 0
+    priv hand: u64 = 0
+    priv context: u64 = 0
+    priv add: u64 = 0
+    priv end: u64 = 0
+    priv process: u64 = 0
+    priv best: u64 = 0
+    priv drop_context: u64 = 0
+    priv drop_hand: u64 = 0
+    /// The picture being read.
+    priv work: u64 = 0
+}
+
+/// One with nothing loaded.
+pub fn idle() -> Reader { Reader {} }
+
+// ---- Calling ----
+
+/// Where `room` keeps what a call returns, and numbers and pointers a function hands out.
+priv const RESULT: u64 = 512
+priv const OUT: u64 = 544
+priv const OUT_TWO: u64 = 552
+priv const IID: u64 = 560
+priv const ROOM: u64 = 640
+
+priv fn cell(r: Reader, at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(r.room + at).read() }
+priv fn set_cell(r: Reader, at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(r.room + at).write(v) }
+
+/// Calls the function at `at`, or that far into the table of `this`, with up to eight whole numbers.
+priv fn invoke(r: Reader, this: u64, at: u64, values: [u64]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let words = std.ffi.MutPtr.from_raw<u64>(r.room)
+    let kinds = std.ffi.MutPtr.from_raw<u16>(r.room + 448u64)
+    for i in 0..values.len() {
+        // A VARIANT of 64 bits, where each is, and its kind once more.
+        words.write_at(i * 3u64, 20u64)
+        words.write_at(i * 3u64 + 1u64, values[i])
+        words.write_at(40u64 + i, r.room + i * 24u64)
+        kinds.write_at(i, 20u16)
+    }
+    set_cell(r, RESULT + 8u64, 0u64)
+    if lyne.win.Sys.invoke(this, at, 4u32, 20u16, values.len().to_u32(), r.room + 448u64, r.room + 320u64, r.room + RESULT) < 0i32 { return 0x80004005u64 }
+    cell(r, RESULT + 8u64)
+}
+
+/// Whether what a function of Windows returned means that it worked.
+priv fn fine(code: u64) -> bool { (code & 0x80000000u64) == 0u64 }
+
+priv fn call(r: Reader, function: u64, values: [u64]) -> u64 needs { lyne.win.Sys, std.Unsafe } { invoke(r, 0u64, function, values) }
+
+/// Calls the function numbered `slot` of a COM object.
+priv fn ask(r: Reader, object: u64, slot: u64, values: [u64]) -> bool needs { lyne.win.Sys, std.Unsafe } { object != 0u64 && fine(invoke(r, object, slot * 8u64, values)) }
+
+/// The same for a function whose last value is where it puts its answer. 0 if it failed.
+priv fn get(r: Reader, object: u64, slot: u64, values: [u64]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let all = values.to_vec()
+    all.push(r.room + OUT)
+    set_cell(r, OUT, 0u64)
+    if ask(r, object, slot, all) { cell(r, OUT) } else { 0u64 }
+}
+
+priv fn let_go(r: Reader, object: u64) needs { lyne.win.Sys, std.Unsafe } { if object != 0u64 { let _ = ask(r, object, 2u64, []) } }
+
+/// The same object as another of its interfaces, which `iid` names.
+priv fn as_kind(r: Reader, object: u64, iid: [u64; 2]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    set_cell(r, IID, iid[0])
+    set_cell(r, IID + 8u64, iid[1])
+    get(r, object, 0u64, [r.room + IID])
+}
+
+priv fn function(library: str, name: str) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let wide = lyne.wide(library)
+    let module = lyne.win.Sys.load(wide)
+    let _ = lyne.win.Sys.free(wide)
+    if module == 0u64 { return 0u64 }
+    let bytes: Vec<u8> = std.bytes.of_str(name)
+    bytes.push(0u8)
+    lyne.win.Sys.address(module, bytes)
+}
+
+priv fn make_room(mut r: Reader) needs { lyne.win.Sys } { if r.room == 0u64 { r.room = lyne.win.Sys.alloc(0x40u32, ROOM) } }
+
+// ---- Pictures ----
+
+/// The part of Windows that makes objects of the kind `name`, as the interface `iid`.
+priv fn factory(r: Reader, make: u64, name: str, iid: [u64; 2]) -> u64 needs { lyne.win.Sys, std.Unsafe } {
+    let wide = lyne.wide(name)
+    set_cell(r, OUT_TWO, 0u64)
+    let ok = fine(call(r, r.new_string, [wide, name.len(), r.room + OUT_TWO]))
+    let _ = lyne.win.Sys.free(wide)
+    if !ok { return 0u64 }
+    let string = cell(r, OUT_TWO)
+    set_cell(r, IID, iid[0])
+    set_cell(r, IID + 8u64, iid[1])
+    set_cell(r, OUT, 0u64)
+    let made = fine(call(r, make, [string, r.room + IID, r.room + OUT]))
+    let object = if made { cell(r, OUT) } else { 0u64 }
+    let _ = call(r, r.drop_string, [string])
+    object
+}
+
+/// Gets text recognition ready, in the languages the user reads. Returns false if this PC has none.
+priv fn ready_text(mut r: Reader) -> bool needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe } {
+    if r.text != 0u64 { return r.text == 1u64 }
+    r.text = 2u64
+    make_room(mut r)
+    // Harmless if it was done before.
+    let _ = lyne.codec.Codec.start(0u64, 2u32)
+    let make = function("combase.dll", "RoGetActivationFactory")
+    r.new_string = function("combase.dll", "WindowsCreateString")
+    r.drop_string = function("combase.dll", "WindowsDeleteString")
+    r.string_at = function("combase.dll", "WindowsGetStringRawBuffer")
+    if make == 0u64 || r.new_string == 0u64 || r.drop_string == 0u64 || r.string_at == 0u64 { return false }
+    // IOcrEngineStatics, ISoftwareBitmapStatics and IBufferFactory.
+    let engines = factory(r, make, "Windows.Media.Ocr.OcrEngine", [0x354033845BFFA85Au64, 0xA828D42091694099u64])
+    if engines == 0u64 { return false }
+    r.most = get(r, engines, 6u64, []) & 0xFFFFFFFFu64
+    r.engine = get(r, engines, 10u64, [])
+    let_go(r, engines)
+    r.bitmaps = factory(r, make, "Windows.Graphics.Imaging.SoftwareBitmap", [0x4A9D672FDF0385DBu64, 0x863E342F44C26E80u64])
+    r.buffers = factory(r, make, "Windows.Storage.Streams.Buffer", [0x484BC10F71AF914Du64, 0x273A3B62BC1450BCu64])
+    if r.engine == 0u64 || r.bitmaps == 0u64 || r.buffers == 0u64 || r.most == 0u64 { return false }
+    r.text = 1u64
+    true
+}
+
+/// Starts reading the part `crop` (0 to 1 each way) of a picture. Returns false if it can't be read.
+pub fn look(mut r: Reader, p: lyne.codec.Pixels, crop: board.Area) -> bool needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe } {
+    if !ready_text(mut r) || r.work != 0u64 { return false }
+    let x0 = (crop.x0 * p.w.to_f32()).to_u64()
+    let y0 = (crop.y0 * p.h.to_f32()).to_u64()
+    let w = std.num.min((crop.x1 * p.w.to_f32()).ceil().to_u64(), p.w) - x0
+    let h = std.num.min((crop.y1 * p.h.to_f32()).ceil().to_u64(), p.h) - y0
+    if w < 8u64 || h < 8u64 { return false }
+    // Small letters are read better at twice their size.
+    let twice = w * h < 3000000u64 && w * 2u64 <= r.most && h * 2u64 <= r.most
+    let by = if twice { 2u64 } else { 1u64 }
+    let every = 1u64
+    while w / every > r.most || h / every > r.most { every += 1u64 }
+    let nw = w / every * by
+    let nh = h / every * by
+    let size = nw * nh * 4u64
+    let buffer = get(r, r.buffers, 6u64, [size])
+    // IBufferByteAccess.
+    let access = as_kind(r, buffer, [0x11DFBC53905A0FEFu64, 0xDA86C64F1E00498Cu64])
+    let at = get(r, access, 3u64, [])
+    let bitmap = 0u64
+    if at != 0u64 && ask(r, buffer, 8u64, [size]) {
+        let to = std.ffi.MutPtr.from_raw<u32>(at)
+        for y in 0..nh {
+            for x in 0..nw {
+                // The dots between two others are halfway, so letters stay smooth.
+                let sx = x0 + x / by * every
+                let sy = y0 + y / by * every
+                let c = p.pixels[sy * p.w + sx]
+                if twice {
+                    let ex = std.num.min(sx + (x & 1u64), x0 + w - 1u64)
+                    let ey = std.num.min(sy + (y & 1u64), y0 + h - 1u64)
+                    let d = p.pixels[ey * p.w + ex]
+                    c = (c & d).wrapping_add(((c ^ d) & 0xFEFEFEFEu32) >> 1u32)
+                }
+                // What can be seen through lies on white.
+                let clear = 255u32 - (c >> 24u32)
+                to.write_at(y * nw + x, 0xFF000000u32 | ((c & 0xFFFFFFu32) + clear * 0x010101u32))
+            }
+        }
+        bitmap = get(r, r.bitmaps, 9u64, [buffer, 87u64, nw, nh])
+    }
+    r.work = get(r, r.engine, 6u64, [bitmap])
+    for object in [bitmap, access, buffer] { let_go(r, object) }
+    r.work != 0u64
+}
+
+/// Whether pictures, or else handwriting, can be read here, as far as is known yet.
+pub fn Reader.able(r: Reader, pictures: bool) -> bool { (if pictures { r.text } else { r.ink }) != 2u64 }
+
+pub fn Reader.looking(r: Reader) -> bool { r.work != 0u64 }
+
+/// The lines found in the picture, once it has been read; `.None` until then.
+pub fn seen(mut r: Reader) -> Option<Vec<str>> needs { lyne.win.Sys, std.Unsafe } {
+    let out: Vec<str> = []
+    if r.work == 0u64 { return .Some(out) }
+    // IAsyncInfo.
+    let state = as_kind(r, r.work, [0x0000000000000036u64, 0x46000000000000C0u64])
+    let how = get(r, state, 7u64, []) & 0xFFFFFFFFu64
+    if state != 0u64 && how == 0u64 {
+        let_go(r, state)
+        return .None
+    }
+    let_go(r, state)
+    if how == 1u64 {
+        let result = get(r, r.work, 8u64, [])
+        let lines = get(r, result, 6u64, [])
+        let n = get(r, lines, 7u64, []) & 0xFFFFFFFFu64
+        for i in 0..std.num.min(n, 2000u64) {
+            let line = get(r, lines, 6u64, [i])
+            let string = get(r, line, 7u64, [])
+            let at = call(r, r.string_at, [string, 0u64])
+            if string != 0u64 && at != 0u64 { out.push(lyne.read_wide(at)) }
+            let _ = call(r, r.drop_string, [string])
+            let_go(r, line)
+        }
+        let_go(r, lines)
+        let_go(r, result)
+    }
+    let_go(r, r.work)
+    r.work = 0u64
+    .Some(out)
+}
+
+// ---- Handwriting ----
+
+/// Gets the recogniser for the user's language ready, or else the first there is.
+priv fn ready_ink(mut r: Reader) -> bool needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe } {
+    if r.ink != 0u64 { return r.ink == 1u64 }
+    r.ink = 2u64
+    make_room(mut r)
+    let _ = lyne.codec.Codec.start(0u64, 2u32)
+    let list = function("inkobjcore.dll", "GetAllRecognizers")
+    let about = function("inkobjcore.dll", "LoadCachedAttributes")
+    let make = function("inkobjcore.dll", "CreateRecognizer")
+    r.context = function("inkobjcore.dll", "CreateContext")
+    r.add = function("inkobjcore.dll", "AddStroke")
+    r.end = function("inkobjcore.dll", "EndInkInput")
+    r.process = function("inkobjcore.dll", "Process")
+    r.best = function("inkobjcore.dll", "GetBestResultString")
+    r.drop_context = function("inkobjcore.dll", "DestroyContext")
+    r.drop_hand = function("inkobjcore.dll", "DestroyRecognizer")
+    for f in [list, about, make, r.context, r.add, r.end, r.process, r.best, r.drop_context, r.drop_hand] { if f == 0u64 { return false } }
+    set_cell(r, OUT, 0u64)
+    set_cell(r, OUT_TWO, 0u64)
+    if !fine(call(r, list, [r.room + OUT, r.room + OUT_TWO])) { return false }
+    let first = cell(r, OUT)
+    let mine = lyne.win.Sys.languages()
+    let chosen = 0u64
+    let score = 0u64
+    // RECO_ATTRS: flags, two names, then 64 languages.
+    let facts = lyne.win.Sys.alloc(0x40u32, 512u64)
+    for i in 0..cell(r, OUT_TWO) & 0xFFFFFFFFu64 {
+        // The 16 bytes of its number are passed by their address.
+        if !fine(call(r, about, [first + i * 16u64, facts])) { continue }
+        let languages = std.ffi.MutPtr.from_raw<u16>(facts + 196u64)
+        for j in 0..64u64 {
+            let l = languages.read_at(j)
+            // Those for gestures know no language.
+            if l == 0u16 { break }
+            let good = if l == mine { 3u64 } else if (l & 0x3FFu16) == (mine & 0x3FFu16) { 2u64 } else { 1u64 }
+            if good > score {
+                score = good
+                chosen = first + i * 16u64
+            }
+        }
+    }
+    let _ = lyne.win.Sys.free(facts)
+    if chosen == 0u64 { return false }
+    set_cell(r, OUT, 0u64)
+    if !fine(call(r, make, [chosen, r.room + OUT])) { return false }
+    r.hand = cell(r, OUT)
+    if r.hand == 0u64 { return false }
+    r.ink = 1u64
+    true
+}
+
+/// Reads one line of handwriting. `.None` if this PC can't.
+pub fn written(mut r: Reader, line: board.Writing) -> Option<str> needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe } {
+    if !ready_ink(mut r) { return .None }
+    set_cell(r, OUT, 0u64)
+    if !fine(call(r, r.context, [r.hand, r.room + OUT])) { return .None }
+    let context = cell(r, OUT)
+    // XFORM: leaves the points as they are.
+    let plain = lyne.win.Sys.alloc(0x40u32, 24u64)
+    let six = std.ffi.MutPtr.from_raw<f32>(plain)
+    six.write_at(0u64, 1.0)
+    six.write_at(3u64, 1.0)
+    for i in 0..line.strokes.len() {
+        let n = line.strokes[i].len()
+        let memory = lyne.win.Sys.alloc(0x40u32, n * 4u64)
+        let to = std.ffi.MutPtr.from_raw<i32>(memory)
+        for j in 0..n { to.write_at(j, line.strokes[i][j]) }
+        let _ = call(r, r.add, [context, 0u64, n * 4u64, memory, plain])
+        let _ = lyne.win.Sys.free(memory)
+    }
+    let _ = lyne.win.Sys.free(plain)
+    let _ = call(r, r.end, [context])
+    let words = ""
+    set_cell(r, OUT, 0u64)
+    if fine(call(r, r.process, [context, r.room + OUT])) {
+        // Zeroed, and longer than what may be written to it, so it ends in NUL.
+        let text = lyne.win.Sys.alloc(0x40u32, 2050u64)
+        set_cell(r, OUT, 1024u64)
+        if fine(call(r, r.best, [context, r.room + OUT, text])) { words = lyne.read_wide(text) }
+        let _ = lyne.win.Sys.free(text)
+    }
+    let _ = call(r, r.drop_context, [context])
+    .Some(words)
+}
+
+/// Lets go of everything, also of a picture still being read.
+pub fn finish(mut r: Reader) needs { lyne.win.Sys, std.Unsafe } {
+    if r.room == 0u64 { return }
+    if r.work != 0u64 {
+        let state = as_kind(r, r.work, [0x0000000000000036u64, 0x46000000000000C0u64])
+        let _ = ask(r, state, 9u64, [])
+        for object in [state, r.work] { let_go(r, object) }
+    }
+    for object in [r.engine, r.bitmaps, r.buffers] { let_go(r, object) }
+    if r.hand != 0u64 { let _ = call(r, r.drop_hand, [r.hand]) }
+    let _ = lyne.win.Sys.free(r.room)
+    // What isn't on this PC won't be there the next time either.
+    r = Reader { text: if r.text == 2u64 { 2u64 } else { 0u64 }, ink: if r.ink == 2u64 { 2u64 } else { 0u64 } }
+}

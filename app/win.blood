@@ -90,6 +90,11 @@ pub extern service Sys {
     fn memory_size(memory: u64) -> u64 = "GlobalSize";
     fn mutex(security: u64, own: i32, name: u64) -> u64 = "CreateMutexW";
     fn error() -> u32 = "GetLastError";
+    /// Waits up to `ms` for input, or not at all if there is some already.
+    fn wait_input(count: u32, handles: u64, all: i32, ms: u32, kinds: u32) -> u32 = "MsgWaitForMultipleObjects";
+    fn languages() -> u16 = "GetUserDefaultUILanguage";
+    /// Calls any function, or the one `at` bytes into the table of the object `this`.
+    fn invoke(this: u64, at: u64, how: u32, back: u16, count: u32, kinds: u64, values: u64, result: u64) -> i32 = "DispCallFunc";
     fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
     fn post(hwnd: u64, kind: u32, w: u64, l: i64) -> i32 = "PostMessageW";
     fn sleep(ms: u32) = "Sleep";

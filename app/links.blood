@@ -1,0 +1,107 @@
+/// Finding the boards that links lead to, and the old ones worth another look.
+namespace lyne
+
+/// A number no other board has.
+priv fn new_number() -> u64 needs { lyne.win.Sys } {
+    let now = lyne.win.Moment {}
+    lyne.win.Sys.local_now(mut now)
+    let h = 0xCBF29CE484222325u64
+    for v in [std.perf.now_ns(), now.ms.to_u64(), now.second.to_u64(), now.minute.to_u64(), now.hour.to_u64(), now.day.to_u64(), now.month.to_u64(), now.year.to_u64()] {
+        h = (h ^ v).wrapping_mul(0x100000001B3u64)
+        h = h ^ (h >> 29u64)
+    }
+    if h == 0u64 { 1u64 } else { h }
+}
+
+/// The number of the board in the file `path`, reading no more of it than that takes. 0 if it is
+/// no board.
+priv fn number_of(path: str) -> u64 needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    let .Some(f) = facts_of(path) else { return 0u64 }
+    if f.size < 68u64 { return 0u64 }
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let first = try std.sys.Fs.read_exact_at(fd, 0u64, 16u64)
+        let last = try std.sys.Fs.read_exact_at(fd, f.size - 8u64, 8u64)
+        std.sys.Fs.close_quiet(move fd)
+        board.number_in(first?, last?)
+    } catch { _ => 0u64 }
+}
+
+/// The file of the board `link` leads to, or "". Files with the name it had come first.
+priv fn find_board(home: Home, link: board.Link) -> str needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    let name = text_of(link.name)
+    let paths = board_files(home)
+    // One given along with the board on screen lies beside it.
+    if !home.path.is_empty() { paths.push("${home.path[0u64..name_at(home.path)]}${name}.lyne") }
+    for same in [true, false] {
+        for path in paths { if same_path(name_of(path), name) == same && number_of(path) == link.id { return path.clone() } }
+    }
+    ""
+}
+
+/// Has what is picked, or a new box, lead to the board in the file `path`.
+priv fn link_board(hwnd: u64, mut b: board.Board, mut fonts: Fonts, path: str) needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    let id = number_of(path)
+    if id == 0u64 { tell(hwnd, "That board can't be read, so nothing can lead to it."); return }
+    let title = b.new_name.clone()
+    for c in title { teach(mut b, mut fonts, c + 0u32) }
+    let name: Vec<u32> = []
+    for c in name_of(path).chars() { name.push(c + 0u32) }
+    b.link_to(board.Link { id, name }, title)
+}
+
+// ---- Old boards ----
+
+/// How long a board has to lie untouched before it comes back, in days.
+priv const RESTED: i64 = 7
+/// Bigger files take too long for something nobody asked for.
+priv const MOST_RECALLED: u64 = 4000000
+
+priv fn ago(days: i64) -> str {
+    if days < 14i64 { return "From a week ago" }
+    if days < 60i64 { return "From ${days / 7i64} weeks ago" }
+    if days < 365i64 { return "From ${days / 30i64} months ago" }
+    if days < 730i64 { return "From a year ago" }
+    "From ${days / 365i64} years ago"
+}
+
+/// Offers an old board on a blank one. Which one changes from day to day.
+priv fn recall(mut b: board.Board, home: Home, mut fonts: Fonts) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+    b.recalled()
+    let old: Vec<(u64, str, i64)> = []
+    for path in board_files(home) {
+        if same_path(path, home.path) { continue }
+        let .Some(f) = facts_of(path) else { continue }
+        let today = day_number(f.now)
+        let days = today - day_number(f.at)
+        if days < RESTED || f.size > MOST_RECALLED { continue }
+        let h = 0xCBF29CE484222325u64 ^ today.to_u64()
+        for i in 0..path.len() { h = (h ^ small(path.byte(i)).to_u64()).wrapping_mul(0x100000001B3u64) }
+        h = (h ^ (h >> 31u64)).wrapping_mul(0x9E3779B97F4A7C15u64)
+        old.push((h ^ (h >> 29u64), path.clone(), days))
+    }
+    // Some may be blank or damaged.
+    let from = 0u64
+    for _ in 0..4u64 {
+        let best = old.len()
+        for i in 0..old.len() { if old[i].0 >= from && (best == old.len() || old[i].0 < old[best].0) { best = i } }
+        if best == old.len() { return }
+        from = old[best].0 + 1u64
+        let path = old[best].1.clone()
+        let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { continue }
+        let .Some(saved) = board.decode(bytes, b.k) else { continue }
+        let c = saved.board
+        read_photos(mut c)
+        if b.recall(path, if is_untitled(home, path) { "" } else { name_of(path) }, ago(old[best].2), move c) {
+            for c in b.memory_letters() { teach(mut b, mut fonts, board.INTERFACE + c) }
+            b.touch_all()
+            return
+        }
+    }
+}
+
+priv fn codes_of(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() { out.push(c + 0u32) }
+    out
+}

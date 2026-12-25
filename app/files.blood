@@ -232,9 +232,13 @@ priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: Fonts, 
         let first = if auto || home.path.is_empty() { "board.lyne" } else { home.path.clone() }
         let .Some(path) = ask_where(hwnd, true, "Save this board as", "lyne board|*.lyne|", "lyne", first, "") else { return false }
         let next = Home { dir: home.dir.clone(), path }
+        // This makes a second board of one that has a file already, so it gets a number of its own.
+        let was = b.id
+        if !auto && !home.path.is_empty() && !same_path(home.path, next.path) { b.id = new_number() }
         // Naming it after the very file that couldn't be read replaces that file, which Windows has
         // already asked about.
         if !save(next, b, place) {
+            b.id = was
             tell(hwnd, "The board couldn't be saved there. Try another folder.")
             return false
         }
@@ -285,6 +289,7 @@ priv fn see_to(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: Fonts, 
             next = saved.board
         }
     }
+    if next.id == 0u64 { next.id = new_number() }
     if wanted == .New || taken {
         let .Some(free) = free_name(home.dir) else {
             tell(hwnd, "There is no room for another board without a name.")
@@ -462,7 +467,7 @@ priv fn wide_length(at: u64) -> u64 needs { std.Unsafe } {
 }
 
 /// Text Windows left at `at`, up to its closing NUL.
-priv fn read_wide(at: u64) -> str needs { std.Unsafe } {
+pub fn read_wide(at: u64) -> str needs { std.Unsafe } {
     let path = std.ffi.MutPtr.from_raw<u16>(at)
     let most = wide_length(at)
     let out: Vec<u8> = []

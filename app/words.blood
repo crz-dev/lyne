@@ -1,0 +1,187 @@
+/// The words read in pictures and handwriting. They are read while all boards are shown, piece by
+/// piece between other things, and kept in `words.txt` in lyne's folder so that each piece is read
+/// only once. Words that are on no board any more are taken out of it again.
+namespace lyne
+
+/// One board being read: its file, the numbers of all its pieces, and those still to be read.
+priv struct Study { path: str, keys: Vec<u64>, sights: Vec<board.Sight> = [], writings: Vec<board.Writing> = [], looking: u64 = 0 }
+
+priv struct Words {
+    loaded: bool = false
+    /// The lines found in each piece, parted by tabs.
+    known: Map<u64, str> = Map.new<u64, str>()
+    /// Those that are on some board.
+    used: Set<u64> = Set.new<u64>()
+    changed: bool = false
+    /// The files of boards with something new to read.
+    queue: Vec<str> = []
+    study: Option<Study> = .None
+    /// Whether every board there is has been looked at, so what isn't `used` can go.
+    whole: bool = false
+    reader: lyne.reader.Reader = lyne.reader.idle()
+}
+
+priv const WORDS_FIRST: str = "lyne words 1"
+
+priv fn hex_of(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for i in 0..16u64 { out.push(digits.byte((v >> (60u64 - i * 4u64)) & 15u64)) }
+    (try std.text.from_utf8(out)).ok() ?? ""
+}
+
+/// The number at the start of a line of `words.txt`.
+priv fn from_hex(line: str) -> Option<u64> {
+    if line.len() < 17u64 || line.byte(16u64) != 32u8 { return .None }
+    let v = 0u64
+    for i in 0..16u64 {
+        let c = line.byte(i).to_u64()
+        let d = if c >= 48u64 && c <= 57u64 { c - 48u64 } else if c >= 97u64 && c <= 102u64 { c - 87u64 } else { return .None }
+        v = (v << 4u64) | d
+    }
+    .Some(v)
+}
+
+/// Gets ready for all boards to be looked at.
+priv fn begin_words(mut w: Words, dir: str) needs { std.sys.Fs } {
+    w.used = Set.new<u64>()
+    w.queue.clear()
+    w.whole = true
+    if w.loaded { return }
+    w.loaded = true
+    let text = (try std.sys.Fs.read_text("${dir}\\words.txt")).ok() ?? ""
+    if !text.starts_with(WORDS_FIRST) { return }
+    for line in text.lines() { if from_hex(line) is .Some(key) { w.known.insert(key, line[17u64..line.len()].clone()) } }
+}
+
+priv fn save_words(mut w: Words, dir: str) needs { std.sys.Fs } {
+    if !w.changed || dir.is_empty() { return }
+    let out = std.bytes.Bytes.new()
+    out.push_str(WORDS_FIRST)
+    out.push_str("\n")
+    w.known.for_each { key, text =>
+        out.push_str(hex_of(key))
+        out.push_str(" ")
+        out.push_str(text)
+        out.push_str("\n")
+    }
+    if (try std.sys.Fs.write_atomic("${dir}\\words.txt", out.view_of())).is_ok() { w.changed = false }
+}
+
+/// What is known of the pieces `keys`, as lines.
+priv fn lines_known(w: Words, keys: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        if w.known.lookup(keys[i]) is .Some(text) { for line in text.split("\t") { if !line.is_empty() { out.push(line.clone()) } } }
+    }
+    out
+}
+
+/// The words read on `c` before. If there is something new on it, its file is put down for reading.
+priv fn recalled_words(mut w: Words, c: board.Board, path: str) -> Vec<str> {
+    let keys = keys_of(c)
+    let new = false
+    let pictures = c.sights().len()
+    for i in 0..keys.len() {
+        let _ = w.used.insert(keys[i])
+        if !w.known.contains(keys[i]) && w.reader.able(i < pictures) { new = true }
+    }
+    if new { w.queue.push(path.clone()) }
+    lines_known(w, keys)
+}
+
+priv fn keys_of(c: board.Board) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    for s in c.sights() { keys.push(s.key) }
+    for l in c.writings() { keys.push(l.key) }
+    keys
+}
+
+priv fn words_busy(w: Words) -> bool { w.queue.len() > 0u64 || w.study.is_some() || w.whole }
+
+priv fn learn(mut w: Words, key: u64, lines: Vec<str>) {
+    let text = ""
+    for line in lines {
+        let plain = line.replace("\t", " ").replace("\n", " ").replace("\r", " ").trim().clone()
+        if !plain.is_empty() { text = if text.is_empty() { plain } else { "${text}\t${plain}" } }
+    }
+    w.known.insert(key, text)
+    w.changed = true
+}
+
+/// Opens the next board with something new on it.
+priv fn next_study(mut w: Words, k: f32) -> Option<Study> needs { std.sys.Fs } {
+    // The latest boards come first.
+    let .Some(path) = (try w.queue.remove(0u64)).ok() else { return .None }
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return .None }
+    let .Some(saved) = board.decode(bytes, k) else { return .None }
+    let c = saved.board
+    let s = Study { path, keys: keys_of(c) }
+    for sight in move c.sights() { if !w.known.contains(sight.key) { s.sights.push(sight) } }
+    for line in move c.writings() { if !w.known.contains(line.key) { s.writings.push(line) } }
+    // They are taken from the end.
+    s.sights.reverse()
+    s.writings.reverse()
+    .Some(s)
+}
+
+/// Reads one more piece, or waits a moment for the one being read.
+priv fn study(mut b: board.Board, mut w: Words, mut fonts: Fonts, dir: str) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs } {
+    let .Some(now) = std.mem.replace(mut w.study, .None) else {
+        if w.queue.len() > 0u64 {
+            w.study = next_study(mut w, b.k)
+            b.studying(true)
+            return
+        }
+        // All done. Forget what is on no board any more.
+        w.whole = false
+        let gone: Vec<u64> = []
+        w.known.for_each { key, _ => if !w.used.contains(key) { gone.push(key + 0u64) } }
+        for key in gone {
+            let _ = w.known.remove(key)
+            w.changed = true
+        }
+        save_words(mut w, dir)
+        lyne.reader.finish(mut w.reader)
+        b.studying(false)
+        return
+    }
+    let s = now
+    if w.reader.looking() {
+        let lines = lyne.reader.seen(mut w.reader)
+        if lines is .Some(l) { learn(mut w, s.looking, l) } else {
+            let _ = lyne.win.Sys.wait_input(0u32, 0u64, 0i32, 15u32, 0x4FFu32)
+        }
+        w.study = .Some(s)
+        return
+    }
+    if (try s.writings.pop()).ok() is .Some(line) {
+        if lyne.reader.written(mut w.reader, line) is .Some(words) { learn(mut w, line.key, [board.likely_words(words)].to_vec()) }
+        w.study = .Some(s)
+        return
+    }
+    if (try s.sights.pop()).ok() is .Some(sight) {
+        s.looking = sight.key
+        let started = false
+        if lyne.codec.read(sight.bytes) is .Some(p) { started = lyne.reader.look(mut w.reader, p, sight.crop) }
+        // Nothing can be read in this one, now or later.
+        if !started && w.reader.able(true) { learn(mut w, sight.key, []) }
+        w.study = .Some(s)
+        return
+    }
+    if b.card_of(s.path) is .Some(i) {
+        b.saw(i, lines_known(w, s.keys))
+        for c in b.card_letters(i) { teach(mut b, mut fonts, board.INTERFACE + c) }
+    }
+    save_words(mut w, dir)
+}
+
+/// All boards are off the screen: stop reading, and keep what was read so far.
+priv fn stop_words(mut w: Words, dir: str) needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    if !words_busy(w) { return }
+    w.queue.clear()
+    w.study = .None
+    w.whole = false
+    save_words(mut w, dir)
+    lyne.reader.finish(mut w.reader)
+}

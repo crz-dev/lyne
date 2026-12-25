@@ -99,10 +99,11 @@ test "nonsense with a valid checksum is refused without crashing" {
     }
 }
 
+/// Before version 8, boards had no number of their own, in the third and fourth word.
 /// Before version 5, characters had no number of coats, and shapes no flags.
 /// Files of version 3 end without the number of photos; version 2 also lacks each shape's turn.
-test "boards from before turning and before photos still open" {
-    for version in 2..6u32 { old_file(version) }
+test "boards from every earlier version still open" {
+    for version in 2..8u32 { old_file(version) }
 }
 
 priv fn old_file(version: u32) {
@@ -113,16 +114,19 @@ priv fn old_file(version: u32) {
     let turn = if version == 2u32 { words - 14u64 } else { words }
     let flags = words - 12u64
     // Two characters of four corners: number, width, counts of points, ends and coats, then those.
-    let coats = 18u64
+    let coats = 20u64
     let old = std.bytes.Bytes.new()
     for i in 0..(if version >= 4u32 { words } else { words - 1u64 }) {
-        if i == turn || (version < 5u32 && (i == flags || i == coats + 1u64 || i == coats + 15u64)) { continue }
+        if (version < 8u32 && (i == 2u64 || i == 3u64)) || i == turn || (version < 5u32 && (i == flags || i == coats + 1u64 || i == coats + 15u64)) { continue }
         old.push_u32_le(if i == 1u64 { version } else { std.bytes.load_u32_le(now.view_of(), i * 4u64) })
     }
     let sum = checksum(old.view_of(), old.len())
     old.push_u64_le(sum)
     let .Some(back) = decode(old.view_of(), 1.0) else { assert false; return }
-    // Saved again, it is the same board in the new form.
+    // Its checksum becomes its number. Saved again, it is the same board in the new form.
+    assert back.board.id == sum && number_in(old.view_of()[0u64..16u64], old.view_of()[old.len() - 8u64..old.len()]) == sum
+    b.id = sum
+    now = encode(b, PLACE)
     let again = encode(back.board, back.place)
     assert again.len() == now.len()
     for i in 0..now.len() { assert again.view_of()[i] == now.view_of()[i] }

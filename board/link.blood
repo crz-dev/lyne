@@ -1,0 +1,99 @@
+/// Links from a shape to another board. A link holds the number of that board, which stays the same
+/// when its file is renamed or moved, and the name of the file, to know where to look first. It says
+/// nothing about folders, so a board can be given to somebody else.
+namespace board
+
+/// `id` is 0 when there is none.
+pub struct Link { id: u64 = 0, name: Vec<u32> = [] }
+
+/// The round button beside a shape that opens the board it leads to, in pixels.
+priv fn badge_area(b: Board, s: Shape) -> Area {
+    let a = screen_area(b, s.bounds)
+    let r = 10.0 * b.k * limit(b.zoom, 0.5, 1.0)
+    around(Pt { x: a.x1 + r * 1.6, y: a.y0 + r }, r)
+}
+
+/// The topmost shape whose button is at the pixel `p`.
+priv fn badge_at(b: Board, p: Pt) -> Option<u64> {
+    let i = b.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        if b.shapes[i].link.id != 0u64 && inside(grown(badge_area(b, b.shapes[i]), 2.0 * b.k), p) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn follow_link(mut b: Board, i: u64) {
+    let link = b.shapes[i].link.clone()
+    if link.id == 0u64 { return }
+    ask(mut b, .Follow)
+    b.picked_link = link
+}
+
+/// Gives the picked shape a link, or takes it away.
+priv fn set_link(mut b: Board, link: Link) {
+    let .Some(i) = only_picked(b) else { return }
+    hold(mut b)
+    touch_picked(mut b)
+    b.shapes[i].link = link.clone()
+    settle_changes(mut b)
+}
+
+/// Turns the cards on screen into a choice of where a link leads.
+pub fn Board.show_links(mut b: Board) {
+    b.finder.linking = true
+    sift(mut b)
+}
+
+/// Links the picked shape to the board `link`. With nothing picked, a box with `title` in it is made
+/// for that, whose letters should be known by now.
+pub fn Board.link_to(mut b: Board, link: Link, title: Vec<u32>) {
+    if b.drag != .None || link.id == 0u64 { return }
+    if only_picked(b).is_some() { set_link(mut b, link); return }
+    choose(mut b, .Select)
+    unpick(mut b)
+    if b.shapes.len() == 0u64 { b.touch_all() }
+    let font = font_for(1u32)
+    let words: Vec<u32> = []
+    let w: f32 = 0.0
+    for i in 0..std.num.min(title.len(), 60u64) {
+        words.push(title[i])
+        w += wide(b.glyphs, title[i]) * font
+    }
+    let half = Pt { x: limit(w + 56.0, 150.0, 400.0) * 0.5, y: if w > 344.0 { 62.0 } else { 38.0 } }
+    let c = b.link_at
+    let id = new_id(mut b)
+    let s = Shape { id, kind: .Rect, style: Style { fill: 0, square: 0, ..b.style }, seed: id.wrapping_mul(7919u32), a: Pt { x: c.x - half.x, y: c.y - half.y }, z: Pt { x: c.x + half.x, y: c.y + half.y }, text: words, font, link: link.clone() }
+    build(mut s, b.glyphs)
+    s.on = true
+    let at = b.shapes.len()
+    record(mut b, [Change { at, was: .None, now: .Some(s.clone()) }].to_vec())
+    b.shapes.push(s)
+    touch_at(mut b, at)
+    touch_picked(mut b)
+    touch_bars(mut b)
+}
+
+/// Shows or hides the button that goes back to the board a link was followed from.
+pub fn Board.offer_return(mut b: Board, on: bool) {
+    if b.returns == on { return }
+    touch_bars(mut b)
+    b.returns = on
+    touch_bars(mut b)
+}
+
+priv fn add_badges(b: Board, a: Area, mut scene: ink.Scene) {
+    let t = theme(b)
+    for i in 0..b.shapes.len() {
+        if b.shapes[i].link.id == 0u64 { continue }
+        let c = badge_area(b, b.shapes[i])
+        if c.x1 + 2.0 < a.x0 || c.x0 - 2.0 > a.x1 || c.y1 + 2.0 < a.y0 || c.y0 - 2.0 > a.y1 { continue }
+        let r = (c.x1 - c.x0) * 0.5
+        slab(c, r, t.accent, mut scene)
+        slab(grown(c, -1.2 * b.k), r - 1.2 * b.k, t.bar, mut scene)
+        let m = middle(c)
+        let u = r * 0.34
+        add_line([m.x - u, m.y + u, m.x + u, m.y - u], r * 0.085, t.accent, 1.0, false, mut scene)
+        add_line([m.x - u * 0.5, m.y - u, m.x + u, m.y - u, m.x + u, m.y + u * 0.5], r * 0.085, t.accent, 1.0, false, mut scene)
+    }
+}

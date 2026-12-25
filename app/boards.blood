@@ -18,18 +18,26 @@ priv fn note_board(dir: str, path: str) needs { std.sys.Fs } {
 
 /// When a file last changed, as Windows counts it. 0 if there is no such file.
 priv fn changed(path: str) -> (u64, str) needs { lyne.win.Sys, std.Unsafe } {
+    let .Some(f) = facts_of(path) else { return (0u64, "") }
+    (f.time, told(f.at, f.now))
+}
+
+/// When a file last changed, as Windows counts it and by the clock here, its size, and the time now.
+priv struct Facts { time: u64, at: lyne.win.Moment, now: lyne.win.Moment, size: u64 }
+
+priv fn facts_of(path: str) -> Option<Facts> needs { lyne.win.Sys, std.Unsafe } {
     let facts: [u32; 9] = [0u32; 9]
     let name = wide(path)
     let found = lyne.win.Sys.file_facts(name, 0i32, mut facts) != 0i32
     let _ = lyne.win.Sys.free(name)
-    if !found || (facts[0] & 16u32) != 0u32 { return (0u64, "") }
+    if !found || (facts[0] & 16u32) != 0u32 { return .None }
     let at = lyne.win.Moment {}
     let here = lyne.win.Moment {}
     let now = lyne.win.Moment {}
     let _ = lyne.win.Sys.moment([facts[5], facts[6]], mut at)
     let _ = lyne.win.Sys.local(0u64, at, mut here)
     lyne.win.Sys.local_now(mut now)
-    ((facts[6].to_u64() << 32u64) | facts[5].to_u64(), told(here, now))
+    .Some(Facts { time: (facts[6].to_u64() << 32u64) | facts[5].to_u64(), at: here, now, size: (facts[7].to_u64() << 32u64) | facts[8].to_u64() })
 }
 
 /// Days since the year 0, for telling how far apart two dates are.
@@ -51,12 +59,9 @@ priv fn told(at: lyne.win.Moment, now: lyne.win.Moment) -> str {
     if at.year == now.year { "${at.day} ${month}" } else { "${at.day} ${month} ${at.year}" }
 }
 
-/// Shows every board there is: the one on screen first, then the others, latest first.
-priv fn show_boards(mut b: board.Board, home: Home, mut fonts: Fonts, place: board.Place) needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
-    // One named before there was a list isn't on it yet.
-    note_board(home.dir, home.path)
-    // So that its card shows it as it is now.
-    if home.safe { let _ = save(home, b, place) }
+/// The files of all boards: those in lyne's own folder, then the named ones. Some may be on it twice,
+/// or gone.
+priv fn board_files(home: Home) -> Vec<str> needs { std.sys.Fs } {
     let paths: Vec<str> = []
     for e in (try std.sys.Fs.list(home.dir)).ok() ?? [] {
         let path = "${home.dir}\\${e.name}"
@@ -64,6 +69,16 @@ priv fn show_boards(mut b: board.Board, home: Home, mut fonts: Fonts, place: boa
         if has_ending(path, ".lyne") && !path.contains("-unreadable-") { paths.push(path) }
     }
     for line in ((try std.sys.Fs.read_text("${home.dir}\\boards.txt")).ok() ?? "").lines() { if !line.is_empty() { paths.push(line.clone()) } }
+    paths
+}
+
+/// Shows every board there is: the one on screen first, then the others, latest first.
+priv fn show_boards(mut b: board.Board, home: Home, mut fonts: Fonts, mut w: Words, place: board.Place) needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+    // One named before there was a list isn't on it yet.
+    note_board(home.dir, home.path)
+    // So that its card shows it as it is now.
+    if home.safe { let _ = save(home, b, place) }
+    let paths = board_files(home)
     let cards: Vec<board.Card> = [card_for(home, home.path, "")]
     let times: Vec<u64> = [0xFFFFFFFFFFFFFFFFu64]
     for path in paths {
@@ -79,6 +94,7 @@ priv fn show_boards(mut b: board.Board, home: Home, mut fonts: Fonts, place: boa
         let _ = try cards.insert(at, card_for(home, path, when))
     }
     b.show_finder(move cards)
+    begin_words(mut w, home.dir)
     // Read or not, a card shows its name.
     let known = Set.new<u32>()
     let n = b.card_count()
@@ -88,7 +104,7 @@ priv fn show_boards(mut b: board.Board, home: Home, mut fonts: Fonts, place: boa
 priv fn card_for(home: Home, path: str, when: str) -> board.Card { board.Card { path: path.clone(), name: if is_untitled(home, path) { "" } else { name_of(path) }, when: when.clone() } }
 
 /// Reads the next board that has a card, for its picture and its words.
-priv fn read_card(mut b: board.Board, mut fonts: Fonts) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
+priv fn read_card(mut b: board.Board, mut fonts: Fonts, mut w: Words) needs { lyne.win.Sys, lyne.codec.Codec, std.Unsafe, std.sys.Fs, std.tasks.Tasks } {
     let .Some(i) = b.next_card() else { return }
     let found: Option<board.Board> = .None
     if (try std.sys.Fs.read(b.card_path(i))).ok() is .Some(bytes) {
@@ -98,7 +114,10 @@ priv fn read_card(mut b: board.Board, mut fonts: Fonts) needs { lyne.win.Sys, ly
             found = .Some(c)
         }
     }
+    let read: Vec<str> = []
+    if found is .Some(c) { if !b.on_shelf() { read = recalled_words(mut w, c, b.card_path(i)) } }
     b.fill_card(i, move found)
+    b.saw(i, read)
     for c in b.card_letters(i) { teach(mut b, mut fonts, board.INTERFACE + c) }
 }
 
@@ -195,7 +214,7 @@ priv fn recycle(hwnd: u64, path: str) -> bool needs { lyne.win.Sys, std.Unsafe }
 
 /// Puts the chosen board in the Recycle Bin, once the user agrees. Returns whether that left a new
 /// board on screen.
-priv fn discard_board(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: Fonts, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
+priv fn discard_board(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: Fonts, mut w: Words, place: board.Place) -> bool needs { lyne.win.Sys, std.Unsafe, std.sys.Fs } {
     let i = b.picked_card
     let path = b.card_path(i)
     let title = text_of(b.card_title(i))
@@ -210,6 +229,6 @@ priv fn discard_board(hwnd: u64, mut b: board.Board, mut home: Home, mut fonts: 
         return here
     }
     forget_board(home.dir, path)
-    if here { show_boards(mut b, home, mut fonts, place) } else { b.drop_card(i) }
+    if here { show_boards(mut b, home, mut fonts, mut w, place) } else { b.drop_card(i) }
     here
 }

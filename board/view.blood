@@ -57,6 +57,10 @@ priv const BOARDS: u64 = 74
 priv const MENU: u64 = 75
 priv const KEYS: u64 = 76
 priv const EXPORT_FRAMES: u64 = 77
+priv const RETURN: u64 = 70
+priv const LINK: u64 = 78
+priv const OPEN_LINK: u64 = 79
+priv const UNLINK: u64 = 80
 priv const INKS: u64 = 41
 /// Behind the palette, every other colour.
 priv const DYES: u64 = 49
@@ -118,10 +122,10 @@ priv fn button_name(b: Board, id: u64) -> str {
         31 => "Undo   Ctrl Z", 32 => "Redo   Ctrl Y", 33 => "Zoom out   Ctrl -", 34 => "Back to 100%   Ctrl 0", 35 => "Zoom in   Ctrl +"
         36 => if b.dots { "Hide the dots   G" } else { "Show dots   G" }, 37 => if b.light { "Dark theme" } else { "Light theme" }
         38 => "Save as a picture   Ctrl E", 71 => "New board   Ctrl N", 72 => "Open a file   Ctrl O", 73 => "Name and save   Ctrl S", 74 => "All boards   Ctrl F", 75 => "Menu", 76 => "Keyboard shortcuts   ?"
-        65 => "Thickness, line and fill", 66 => "More actions", 67 => "Put in a frame", 68 => "Add to library", 77 => "Save every frame"
+        65 => "Thickness, line and fill", 66 => "More actions", 67 => "Put in a frame", 68 => "Add to library", 70 => "Back   Alt Left", 78 => "Link to a board", 79 => "Open the linked board", 80 => "Remove the link", 77 => "Save every frame"
         81 => "Cut   Ctrl X", 82 => "Copy   Ctrl C", 83 => "Paste   Ctrl V", 84 => "Select all   Ctrl A", 85 => "Bring to front   ]", 86 => "Send to back   ["
         87 => "Group   Ctrl G", 88 => "Ungroup   Ctrl Shift G", 89 => "Copy as a picture   Ctrl Shift C", 90 => "Show everything   Shift 1"
-        91 => if b.finder.shelf { "Put on the board   Enter" } else { "Open   Enter" }, 92 => "Rename   F2", 93 => "Delete   Del", 94 => "Part of the screen"
+        91 => if b.finder.linking { "Link to this board   Enter" } else if b.finder.shelf { "Put on the board   Enter" } else { "Open   Enter" }, 92 => "Rename   F2", 93 => "Delete   Del", 94 => "Part of the screen"
         49 => "More colours", 95 => "Straight or bent", 96 => "Right angles", 97 => "Line up"
         101 => "Left edges   Ctrl Shift Left", 102 => "Centres", 103 => "Right edges   Ctrl Shift Right"
         104 => "Top edges   Ctrl Shift Up", 105 => "Middles", 106 => "Bottom edges   Ctrl Shift Down"
@@ -221,8 +225,8 @@ priv fn bars(b: Board) -> Vec<Bar> {
     let top_x = top.x
     out.push(top)
     // The board: a menu under its name, and all the others. The name gives way to the tools.
-    let home = Bar { x: edge, y: edge, tall: 38.0, wide: 38.0, ids: [MENU, BOARDS].to_vec() }
-    let most = limit((top_x - edge) / k - 108.0, 0.0, 180.0)
+    let home = Bar { x: edge, y: edge, tall: 38.0, wide: 38.0, ids: if b.returns { [RETURN, MENU, BOARDS].to_vec() } else { [MENU, BOARDS].to_vec() } }
+    let most = limit((top_x - edge) / k - (if b.returns { 146.0 } else { 108.0 }), 0.0, 180.0)
     let name = shown_name(b, most)
     for i in 0..name.len() { home.room += face(b, name[i]) * 13.0 }
     out.push(home)
@@ -361,6 +365,8 @@ priv fn press(mut b: Board, id: u64) {
         }
         37 => {
             b.light = !b.light
+            // Its picture has the colours of the other theme.
+            b.memory = Memory {}
             b.edits += 1u64
             b.touch_all()
         }
@@ -386,6 +392,13 @@ priv fn press(mut b: Board, id: u64) {
         68 => ask(mut b, .Keep)
         77 => ask(mut b, .Frames)
         18 => ask(mut b, .Library)
+        70 => ask(mut b, .Return)
+        78 => {
+            b.link_at = b.to_board(b.sheet_at)
+            ask(mut b, .Link)
+        }
+        79 => if only_picked(b) is .Some(i) { follow_link(mut b, i) }
+        80 => set_link(mut b, Link {})
         92 => if framed(b) is .Some(i) { edit_text(mut b, i) }
         90 => zoom_to_fit(mut b)
         94 => ask(mut b, .Snip)
@@ -948,6 +961,10 @@ priv fn add_icon(b: Board, id: u64, a: Area, t: Theme, mut scene: ink.Scene) {
             icon(o, k, [7.0, 5.4, 10.6, 5.4, 10.6, 16.4, 7.0, 16.4], 0.8, c, mut scene)
             icon(o, k, [11.4, 5.0, 14.2, 4.2, 17.2, 15.2, 14.4, 16.0, 11.4, 5.0], 0.8, c, mut scene)
         }
+        70 => {
+            icon(o, k, [8.8, 4.6, 3.4, 10.0, 8.8, 15.4], 0.8, c, mut scene)
+            icon(o, k, [3.4, 10.0, 16.8, 10.0], 0.8, c, mut scene)
+        }
         77 => {
             icon(o, k, [3.0, 13.0, 3.0, 4.0, 13.5, 4.0], 0.8, c, mut scene)
             icon(o, k, [6.2, 7.0, 17.0, 7.0, 17.0, 16.4, 6.2, 16.4, 6.2, 7.0], 0.8, c, mut scene)
@@ -1183,11 +1200,13 @@ priv fn compose(b: Board, a: Area, bare: bool) -> ink.Scene {
     }
     for i in 0..b.shapes.len() { add_shape(b, b.shapes[i], a, mut scene) }
     if bare { return scene }
+    add_badges(b, a, mut scene)
     if b.drag == .Draw { add_shape(b, b.live, a, mut scene) }
     add_selection(b, a, mut scene)
     add_laser(b, a, mut scene)
     if b.shapes.len() == 0u64 && b.drag != .Draw {
         add_welcome(b, a, mut scene)
+        add_memory(b, a, mut scene)
     }
     add_interface(b, a, mut scene)
     scene
@@ -1204,8 +1223,12 @@ pub fn Board.paint(mut b: Board, mut pixels: Vec<u32>) -> Vec<ink.Block> needs {
         let scene = if b.finder.open { compose_finder(b, a) } else { compose(b, a, false) }
         // Lent to the scene while it is drawn.
         scene.images = if b.finder.open { std.mem.replace(mut b.finder.thumbs, []) } else { std.mem.replace(mut b.images, []) }
+        // The picture of an old board goes after the photos.
+        let recalled = !b.finder.open && !b.memory.path.is_empty()
+        if recalled { scene.images.push(std.mem.replace(mut b.memory.thumb, ink.Image {})) }
         ink.paint(mut pixels, b.w.to_u64(), at, scene)
         let images = std.mem.replace(mut scene.images, [])
+        if recalled { b.memory.thumb = (try images.pop()).ok() ?? ink.Image {} }
         if b.finder.open { b.finder.thumbs = images } else { b.images = images }
         out.push(at)
     }

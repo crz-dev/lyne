@@ -1,0 +1,72 @@
+/// Old boards that come back. While a board is blank, one from a while ago is shown on it, small and
+/// out of the way. The window picks and reads it, once nothing else is going on.
+namespace board
+
+priv struct Memory {
+    /// Whether the window has looked for one.
+    tried: bool = false
+    path: str = ""
+    when: str = ""
+    title: Vec<u32> = []
+    thumb: ink.Image = ink.Image {}
+}
+
+/// Whether there is room for an old board, and none has been looked for.
+pub fn Board.may_recall(b: Board) -> bool { b.shapes.len() == 0u64 && !b.memory.tried && !b.finder.open && b.drag == .None && b.sheet == .Nothing && b.w > 0.0 }
+
+/// Marks that one has been looked for, found or not.
+pub fn Board.recalled(mut b: Board) { b.memory.tried = true }
+
+/// Offers the board `from`, kept at `path`. `name` is empty if it has none, and `when` says how long
+/// ago it was used. Returns false if there is nothing on it.
+pub fn Board.recall(mut b: Board, path: str, name: str, when: str, move from: Board) -> bool needs { std.tasks.Tasks } {
+    let c = move from
+    if c.shapes.len() == 0u64 || b.shapes.len() > 0u64 { return false }
+    let lines = lines_of(c)
+    let title = if !name.is_empty() { codes_of(name) } else if lines.len() > 0u64 { lines[0].clone() } else { codes_of("Untitled") }
+    let w = (112.0 * b.k).to_u64()
+    let h = (70.0 * b.k).to_u64()
+    c.light = b.light
+    let px = small_picture(mut c, w, h, w.to_f32() / 500.0)
+    b.memory = Memory { tried: true, path: path.clone(), when: when.clone(), title, thumb: ink.image_of(move px, w, h) }
+    touch_memory(mut b)
+    true
+}
+
+/// The characters it is described with, so they can be taught.
+pub fn Board.memory_letters(b: Board) -> Vec<u32> { b.memory.title.clone() }
+
+/// Where it is shown, in pixels; empty when it isn't.
+priv fn memory_area(b: Board) -> Area {
+    if b.memory.path.is_empty() || b.shapes.len() > 0u64 || b.finder.open || b.drag == .Draw { return Area {} }
+    let k = b.k
+    let w = 316.0 * k
+    let x = ((b.w - w) * 0.5).floor()
+    let y = (b.h * 0.5).floor() + 84.0 * k
+    // Lower windows have no room for it.
+    if y + 86.0 * k > b.h - 122.0 * k { return Area {} }
+    Area { x0: x, y0: y, x1: x + w, y1: y + 86.0 * k }
+}
+
+priv fn touch_memory(mut b: Board) {
+    let a = grown(memory_area(b), 3.0)
+    touch(mut b, a)
+}
+
+priv fn add_memory(b: Board, a: Area, mut scene: ink.Scene) {
+    let c = memory_area(b)
+    if c.x1 <= c.x0 || c.x1 < a.x0 || c.x0 > a.x1 || c.y1 < a.y0 || c.y0 > a.y1 { return }
+    let k = b.k
+    let t = theme(b)
+    let over = inside(c, b.mouse)
+    slab(c, 12.0 * k, if over { t.accent } else { t.edge }, mut scene)
+    slab(grown(c, -k), 11.0 * k, t.bar, mut scene)
+    let q = Area { x0: c.x0 + 8.0 * k, y0: c.y0 + 8.0 * k, x1: c.x0 + 120.0 * k, y1: c.y0 + 78.0 * k }
+    slab(q, 6.0 * k, t.paper, mut scene)
+    scene.prints.push(ink.Print { image: b.images.len(), ux: 1.0 / (q.x1 - q.x0), uy: 0.0, u: -q.x0 / (q.x1 - q.x0), vx: 0.0, vy: 1.0 / (q.y1 - q.y0), v: -q.y0 / (q.y1 - q.y0) })
+    scene.under.push(ink.Mark { from: 0u64, to: 0u64, ink: 0u32, print: scene.prints.len(), x0: q.x0, y0: q.y0, x1: q.x1, y1: q.y1 })
+    let x = q.x1 + 14.0 * k
+    let room = (c.x1 - x) / k - 14.0
+    say(b, b.memory.when, Pt { x, y: c.y0 + 37.0 * k }, 12.0, t.dim, a, false, mut scene)
+    let _ = say_all(b, trimmed(b, b.memory.title, 14.0, room), Pt { x, y: c.y0 + 57.0 * k }, 14.0, t.plain, a, false, mut scene)
+}

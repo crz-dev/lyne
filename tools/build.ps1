@@ -1,5 +1,5 @@
 # Builds build\lyne.exe as a windowed app (no console).
-param([string]$Version = '0.7.0')
+param([string]$Version = '0.8.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
@@ -10,7 +10,7 @@ $exe = "$root\build\lyne.exe"
 # Extra linker options, which Blood's package file has no place for.
 $env:LINK = @(
   # Windows' picture decoders load with the first picture, so launching never waits for them.
-  'delayimp.lib', '/DELAYLOAD:windowscodecs.dll', '/DELAYLOAD:ole32.dll'
+  'delayimp.lib', '/DELAYLOAD:windowscodecs.dll', '/DELAYLOAD:ole32.dll', '/DELAYLOAD:oleaut32.dll'
   # Microsoft's C++ runtime goes into the program, as not every PC has it. The rest of the C
   # library is part of Windows 10 and later.
   '/NODEFAULTLIB', 'libcmt.lib', 'libvcruntime.lib', 'ucrt.lib', 'legacy_stdio_definitions.lib', 'legacy_stdio_wide_specifiers.lib', 'kernel32.lib'

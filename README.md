@@ -28,10 +28,12 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 - **Handwritten text and labels**, sharp at every zoom, with emoji in colour.
 - **Laser pointer.** Press `K` to point at things with a glowing line that fades away.
 - **Lock** what should stay put with `Ctrl` `L`, and draw over it freely.
-- **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.5 MB that uses about 24 MB of memory and no CPU while idle.
+- **Opens in about 35 ms** to a visible window (median of 10 launches, Ryzen 5 5500, Windows 11), from a program of about 1.6 MB that uses about 24 MB of memory and no CPU while idle.
 - **Saves by itself.** Close it and it reopens where you left off: drawing, view, tool and window.
 - **As many boards as you like.** Name one to keep it in a file of your own, where it goes on saving itself. Double-click the file to open it again. Copied shapes can be pasted into another board.
-- **Find any board.** `Ctrl` `F` shows them all as small pictures. Type to search their names and the words on them. Right-click one to rename or delete it.
+- **Find any board.** `Ctrl` `F` shows them all as small pictures. Type to search their names and the words on them, including your handwriting and the words in screenshots and photos. Right-click one to rename or delete it.
+- **Links between boards.** Right-click a shape and choose "Link to a board". A small button next to it opens that board, and `Alt` `←` goes back. A link still works after its board is renamed.
+- **Old boards come back.** A blank board shows one you haven't touched for a while. Click it to open it, or just draw and it is gone.
 - **A sketch from anywhere.** `Ctrl` `Alt` `D` opens a blank board, whatever program you are in.
 - **Draw on your screen.** `Ctrl` `Alt` `G` lets you drag over a part of the screen, which lands on a new board with the pen ready.
 - **Saves pictures.** `Ctrl` `E` writes what is selected, or the whole board, as PNG, SVG, PDF or Excalidraw. SVG and PDF stay sharp at any size.
@@ -46,6 +48,12 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 ![The menu under the board's name, on a light board with a dot grid](docs/menu.png)
 
 ![All boards as small pictures under a search box, with the list for one of them](docs/finder.png)
+
+![Searching for "plumber" finds a handwritten note and a picture of a bill](docs/search.png)
+
+![A board with three boxes, each with a small button that opens another board](docs/link.png)
+
+![A blank board, with a drawing from three weeks ago under the hints](docs/memory.png)
 
 ![Picking a part of the screen: what is dragged over stays bright, the rest goes dark](docs/snip.png)
 
@@ -77,7 +85,8 @@ A tiny whiteboard for Windows that opens almost instantly. Written in [Blood](ht
 | Hand | `H` | | Dots on or off | `G` |
 | Add a picture | `I` | | New board, open a board | `Ctrl` `N`, `Ctrl` `O` |
 | Post-it | `N` | | All boards, search | `Ctrl` `F` |
-| Laser pointer | `K` | | Lock, unlock | `Ctrl` `L` |
+| Laser pointer | `K` | | Back from a linked board | `Alt` `←`, or the back button of the mouse |
+| | | | Lock, unlock | `Ctrl` `L` |
 | Frame | `F` | | Rename, delete a board or a kept shape | `F2`, `Del` |
 | Library | `B` | | Crop a selected picture | `C`, then `Enter` |
 | | | | Line up left, right, top or bottom edges | `Ctrl` `Shift` + arrow key |
@@ -101,10 +110,11 @@ pwsh tools/capture-test.ps1    # picks parts of the screen, and renames boards; 
 pwsh tools/export-test.ps1     # saves pictures through the real Windows dialog, in a temporary folder
 pwsh tools/photos-test.ps1     # adds pictures and opens Excalidraw files in real windows
 pwsh tools/hold-test.ps1       # draws rough shapes and holds still, at the pace of a hand
+pwsh tools/find-test.ps1       # links, old boards, and the search through handwriting and pictures, in real windows
 pwsh tools/share-test.ps1      # frames, the library and saving for Excalidraw, in real windows
 pwsh tools/paste-test.ps1      # pastes pictures, in a window station with a clipboard of its own
 pwsh tools/imports.ps1   # checks that lyne.exe only needs what comes with Windows
-pwsh tools/release.ps1 0.7.0   # packs lyne.exe and its installer into a zip
+pwsh tools/release.ps1 0.8.0   # packs lyne.exe and its installer into a zip
 pwsh tools/demo.ps1      # draws in a real window and saves pictures of it
 pwsh tools/icon.ps1      # draws app\lyne.ico
 pwsh tools/ink.ps1       # draws handwriting at different speeds, to judge the ink by eye
@@ -140,7 +150,7 @@ All of this is for your user only and needs no administrator rights. Run it agai
 
 ## Where boards are saved
 
-A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%\lyne` as `board.lyne`, `board-2.lyne` and so on, which is where `Ctrl` `O` starts from when the current board has no name. Changes are written a moment after you make them. A new save replaces the old one only once it is complete. If an unnamed board is ever damaged, lyne keeps it as `board-unreadable-1.lyne` and starts a new one. If a board's file can't be reached when lyne closes, a copy goes in lyne's folder. Kept shapes are small boards in its `library` folder. Set `LYNE_DATA` to use another folder.
+A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%\lyne` as `board.lyne`, `board-2.lyne` and so on, which is where `Ctrl` `O` starts from when the current board has no name. Changes are written a moment after you make them. A new save replaces the old one only once it is complete. If an unnamed board is ever damaged, lyne keeps it as `board-unreadable-1.lyne` and starts a new one. If a board's file can't be reached when lyne closes, a copy goes in lyne's folder. Kept shapes are small boards in its `library` folder. What lyne read in handwriting and pictures is in `words.txt`, so nothing is read twice. It can be deleted at any time, and lyne reads again. Set `LYNE_DATA` to use another folder.
 
 ## Known limits
 
@@ -148,7 +158,9 @@ A board with a name is saved in the file you chose. Others go in `%LOCALAPPDATA%
 - The board finder shows boards in lyne's own folder and named ones that lyne has opened. Deleted boards go to the Recycle Bin.
 - Square arrows go around the two shapes they join, but not around others in between.
 - Colours outside the palette look the same in both themes, so a very dark one is hard to see on a dark board.
-- Boards saved by 0.7 can't be opened by older versions of lyne.
+- Handwriting and pictures are read by what comes with Windows, on your PC and nowhere else, and only while All boards is open. It works for the languages you have installed in Windows, and best with clear writing in level lines.
+- A link can only find boards that All boards shows. If you move a named board to another folder, open it once from there.
+- Boards saved by 0.8 can't be opened by older versions of lyne.
 - Undo starts afresh when you switch boards.
 - If another program changes a board's file while it is open in lyne, lyne's version replaces it.
 - Full redraws at 3440x1440 take about 3 ms with 1,000 shapes on screen, and about 19 ms with 10,000.

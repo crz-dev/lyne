@@ -26,10 +26,13 @@ priv fn rows(b: Board) -> Vec<u64> {
     if b.sheet != .Actions { return [] }
     if b.editing != 0u32 { return [CUT, COPY, PASTE].to_vec() }
     let n = picked_count(b)
-    if n == 0u64 { return [PASTE, ALL, FIT, GAP, GRID].to_vec() }
-    if is_held(b) { return [LOCK, GAP, COPY, COPY_PICTURE, DUPLICATE].to_vec() }
-    if framed(b).is_some() && only_frames(b) { return [RENAME, EXPORT, COPY_PICTURE, GAP, CUT, COPY, PASTE, DUPLICATE, GAP, LOCK, DELETE].to_vec() }
-    let ids: Vec<u64> = [CUT, COPY, COPY_PICTURE, DUPLICATE, GAP, FRONT, BACK].to_vec()
+    if n == 0u64 { return [PASTE, ALL, FIT, LINK, GAP, GRID].to_vec() }
+    let leads = false
+    if only_picked(b) is .Some(i) { leads = b.shapes[i].link.id != 0u64 }
+    if is_held(b) { return if leads { [OPEN_LINK, GAP, LOCK, GAP, COPY, COPY_PICTURE, DUPLICATE].to_vec() } else { [LOCK, GAP, COPY, COPY_PICTURE, DUPLICATE].to_vec() } }
+    if framed(b).is_some() && only_frames(b) { return [RENAME, EXPORT, COPY_PICTURE, GAP, CUT, COPY, PASTE, DUPLICATE, GAP, if leads { OPEN_LINK } else { LINK }, LOCK, DELETE].to_vec() }
+    let ids: Vec<u64> = if leads { [OPEN_LINK, GAP].to_vec() } else { [] }
+    for id in [CUT, COPY, COPY_PICTURE, DUPLICATE, GAP, FRONT, BACK] { ids.push(id) }
     let group = 0u32
     let together = true
     let first = true
@@ -42,6 +45,7 @@ priv fn rows(b: Board) -> Vec<u64> {
     if n > 1u64 { ids.push(if together && group != 0u32 { UNGROUP } else { GROUP }) }
     if n > 1u64 { ids.push(WRAP) }
     ids.push(KEEP)
+    if n == 1u64 { ids.push(if leads { UNLINK } else { LINK }) }
     ids.push(LOCK)
     ids.push(GAP)
     ids.push(DELETE)
@@ -341,8 +345,8 @@ priv fn caps_width(b: Board, keys: str) -> f32 {
     w - 5.0
 }
 
-priv const TOOL_KEYS: [(str, str); 12] = [("Select", "V"), ("Pen, marker", "P M"), ("Shapes", "S"), ("Rectangle, ellipse, diamond", "R O D"), ("Arrow, line", "A L"), ("Text", "T"), ("Post-it", "N"), ("Picture", "I"), ("Frame", "F"), ("Your library", "B"), ("Eraser, laser pointer", "E K"), ("Move around", "H")]
-priv const OTHER_KEYS: [(str, str); 12] = [("Move around", "Space -drag"), ("Zoom", "Ctrl -scroll"), ("Show everything", "Shift 1"), ("Undo, redo", "Ctrl Z Y"), ("Copy, paste, duplicate", "Ctrl C V D"), ("Group, lock", "Ctrl G L"), ("Line up edges", "Ctrl Shift -arrows"), ("To front, to back", "] ["), ("Write on a shape or arrow", "Enter"), ("Keep proportions", "Shift -drag"), ("All boards", "Ctrl F"), ("Save as a picture", "Ctrl E")]
+priv const TOOL_KEYS: [(str, str); 13] = [("Select", "V"), ("Pen, marker", "P M"), ("Shapes", "S"), ("Rectangle, ellipse, diamond", "R O D"), ("Arrow, line", "A L"), ("Text", "T"), ("Post-it", "N"), ("Picture", "I"), ("Crop a picture", "C"), ("Frame", "F"), ("Your library", "B"), ("Eraser, laser pointer", "E K"), ("Move around", "H")]
+priv const OTHER_KEYS: [(str, str); 13] = [("Move around", "Space -drag"), ("Zoom", "Ctrl -scroll"), ("Show everything", "Shift 1"), ("Undo, redo", "Ctrl Z Y"), ("Copy, paste, duplicate", "Ctrl C V D"), ("Group, lock", "Ctrl G L"), ("Line up edges", "Ctrl Shift -arrows"), ("To front, to back", "] ["), ("Write on a shape or arrow", "Enter"), ("Keep proportions", "Shift -drag"), ("All boards", "Ctrl F"), ("Back from a linked board", "Alt Left"), ("Save as a picture", "Ctrl E")]
 
 priv fn add_keys(b: Board, area: Area, t: Theme, a: Area, mut scene: ink.Scene) {
     let k = b.k
@@ -351,9 +355,9 @@ priv fn add_keys(b: Board, area: Area, t: Theme, a: Area, mut scene: ink.Scene) 
     let _ = add_caps(b, close, area.x1 - (28.0 + caps_width(b, close)) * k, area.y0 + 37.0 * k, t, a, mut scene)
     for side in 0..2u64 {
         let x = area.x0 + (28.0 + side.to_f32() * 320.0) * k
-        for i in 0..12u64 {
+        for i in 0..13u64 {
             let (name, keys) = if side == 0u64 { TOOL_KEYS[i] } else { OTHER_KEYS[i] }
-            let y = area.y0 + (74.0 + i.to_f32() * 24.5) * k
+            let y = area.y0 + (71.0 + i.to_f32() * 23.0) * k
             say(b, name, Pt { x, y }, LIST_SIZE, t.plain, a, true, mut scene)
             let _ = add_caps(b, keys, x + (288.0 - caps_width(b, keys)) * k, y, t, a, mut scene)
         }

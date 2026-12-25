@@ -96,7 +96,7 @@ priv fn settle_changes(mut b: Board) {
 
 priv fn same(s: Shape, t: Shape) -> bool {
     if s.kind.straight() && !same_course(s, Course { a: t.a, z: t.z, pts: t.pts.clone() }) { return false }
-    s.style == t.style && s.group == t.group && s.bow == t.bow && s.turn == t.turn && s.font == t.font && s.from == t.from && s.to == t.to && s.text == t.text && s.locked == t.locked
+    s.style == t.style && s.group == t.group && s.bow == t.bow && s.turn == t.turn && s.font == t.font && s.from == t.from && s.to == t.to && s.text == t.text && s.locked == t.locked && s.link.id == t.link.id && s.link.name == t.link.name
         && s.crop.x0 == t.crop.x0 && s.crop.y0 == t.crop.y0 && s.crop.x1 == t.crop.x1 && s.crop.y1 == t.crop.y1
         && s.a.x == t.a.x && s.a.y == t.a.y && s.z.x == t.z.x && s.z.y == t.z.y
 }

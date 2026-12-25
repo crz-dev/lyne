@@ -1,0 +1,152 @@
+/// What can be read on a board besides its typed words: its pictures, and lines of handwriting.
+/// Windows does the reading. This finds what to read, and gives each piece a number that comes from
+/// its contents, so that nothing has to be read twice.
+namespace board
+
+/// Part of a photo as it shows on the board. `bytes` is its file.
+pub struct Sight { key: u64, bytes: Vec<u8>, crop: Area }
+
+/// A line of handwriting: for each stroke, x and y of its points in turn, with letters about 600 tall.
+pub struct Writing { key: u64, strokes: Vec<Vec<i32>> }
+
+priv fn mixed(h: u64, v: u64) -> u64 { (h ^ v).wrapping_mul(0x100000001B3u64) }
+
+/// The pictures on the board, each once.
+pub fn Board.sights(b: Board) -> Vec<Sight> {
+    let out: Vec<Sight> = []
+    for i in 0..b.shapes.len() {
+        let s = b.shapes[i]
+        if s.kind != .Image { continue }
+        let .Some(p) = photo_at(b, s.photo) else { continue }
+        let key = mixed(mixed(0xCBF29CE484222325u64, s.photo.to_u64()), b.photos[p].bytes.len())
+        for v in [s.crop.x0, s.crop.y0, s.crop.x1, s.crop.y1] { key = mixed(key, v.to_bits().to_u64()) }
+        let twice = false
+        for j in 0..out.len() { if out[j].key == key { twice = true } }
+        if !twice { out.push(Sight { key, bytes: b.photos[p].bytes.clone(), crop: s.crop }) }
+    }
+    out
+}
+
+/// Strokes that make up one line: the box around them, the middle of the line, how tall its letters
+/// are, and which shapes they are.
+priv struct Row { at: Area, y: f32, tall: f32, parts: Vec<u64> }
+
+/// The most lines read from one board.
+priv const MOST_ROWS: u64 = 400
+
+/// Sorts pen strokes into lines of writing. Most strokes on a board with writing are letters, so
+/// their usual height tells letters from boxes drawn around them, underlines and big drawings.
+priv fn rows_of(b: Board) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let heights: Vec<u64> = []
+    for i in 0..b.shapes.len() {
+        if b.shapes[i].kind != .Pen || b.shapes[i].pts.len() < 3u64 { continue }
+        let a = bounds_of(b.shapes[i].pts)
+        if a.y1 - a.y0 > 2.0 { heights.push(((a.y1 - a.y0) * 16.0).to_u64()) }
+    }
+    if heights.len() == 0u64 { return rows }
+    heights.sort()
+    let usual = heights[heights.len() / 2u64].to_f32() / 16.0
+    for i in 0..b.shapes.len() {
+        if b.shapes[i].kind != .Pen || b.shapes[i].pts.len() == 0u64 { continue }
+        let a = bounds_of(b.shapes[i].pts)
+        let w = a.x1 - a.x0
+        let h = a.y1 - a.y0
+        if h > usual * 3.4 || (w > usual * 5.0 && h < usual * 0.5) { continue }
+        let y = (a.y0 + a.y1) * 0.5
+        // The latest line it could belong to. Dots and crosses often come after the rest of a word.
+        let found = rows.len()
+        let r = rows.len()
+        while r > 0u64 && found == rows.len() {
+            r -= 1u64
+            let tall = high(rows[r].tall, usual)
+            let near = a.x0 < rows[r].at.x1 + tall * 3.2 && a.x1 > rows[r].at.x0 - tall * 3.2
+            if near && (y - rows[r].y).abs() < tall * (if h < usual * 0.4 { 1.25 } else { 0.85 }) { found = r }
+        }
+        if found == rows.len() {
+            if rows.len() >= MOST_ROWS { continue }
+            rows.push(Row { at: a, y, tall: high(h, usual * 0.5), parts: [i].to_vec() })
+            continue
+        }
+        let n = rows[found].parts.len().to_f32()
+        rows[found].at = Area { x0: low(rows[found].at.x0, a.x0), y0: low(rows[found].at.y0, a.y0), x1: high(rows[found].at.x1, a.x1), y1: high(rows[found].at.y1, a.y1) }
+        if h > usual * 0.4 {
+            rows[found].y += (y - rows[found].y) / (n + 1.0)
+            rows[found].tall += (h - rows[found].tall) / (n + 1.0)
+        }
+        rows[found].parts.push(i)
+    }
+    rows
+}
+
+/// The lines of handwriting on the board, from top to bottom.
+pub fn Board.writings(b: Board) -> Vec<Writing> {
+    let rows = rows_of(b)
+    let order: Vec<u64> = []
+    for i in 0..rows.len() {
+        let j = order.len()
+        order.push(i)
+        while j > 0u64 && rows[order[j - 1u64]].at.y0 > rows[i].at.y0 {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = i
+    }
+    let out: Vec<Writing> = []
+    for n in 0..order.len() {
+        let r = rows[order[n]]
+        let by = 600.0 / high(r.tall, 0.5)
+        // A dot or a dash by itself says nothing.
+        if r.at.x1 - r.at.x0 < r.tall * 0.8 && r.parts.len() < 2u64 { continue }
+        let line = Writing { key: 0x84222325CBF29CE4u64, strokes: [] }
+        for i in 0..r.parts.len() {
+            let s = b.shapes[r.parts[i]]
+            let stroke: Vec<i32> = []
+            for j in 0..s.pts.len() {
+                stroke.push(((s.pts[j].x - r.at.x0) * by).to_i32())
+                stroke.push(((s.pts[j].y - r.at.y0) * by).to_i32())
+            }
+            for j in 0..stroke.len() { line.key = mixed(line.key, stroke[j].to_i64().to_u64()) }
+            line.key = mixed(line.key, 0xFFFFFFFFu64)
+            line.strokes.push(stroke)
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// Leaves out of a line of handwriting what is no word: single letters are mostly drawings.
+pub fn likely_words(line: str) -> str {
+    let out = ""
+    for word in line.split(" ") {
+        let n = 0u64
+        for c in word.chars() { if (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || c >= 0xC0u32 { n += 1u64 } }
+        if n >= 2u64 { out = if out.is_empty() { word.clone() } else { "${out} ${word}" } }
+    }
+    out
+}
+
+// ---- On the cards ----
+
+/// The card for the file `path`.
+pub fn Board.card_of(b: Board, path: str) -> Option<u64> {
+    for i in 0..b.finder.cards.len() { if b.finder.cards[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Adds what was read in the pictures and handwriting of card `i` to what the search looks through.
+pub fn Board.saw(mut b: Board, i: u64, lines: Vec<str>) {
+    let seen: Vec<Vec<u32>> = []
+    for line in lines { seen.push(codes_of(line)) }
+    if seen.len() == 0u64 && b.finder.contents[i].seen.len() == 0u64 { return }
+    b.finder.contents[i].seen = seen
+    refold(mut b, i)
+    if b.finder.query.len() > 0u64 { sift(mut b) }
+}
+
+/// Whether pictures and handwriting are still being read.
+pub fn Board.studying(mut b: Board, on: bool) {
+    if b.finder.studying == on { return }
+    b.finder.studying = on
+    b.touch_all()
+}

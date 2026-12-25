@@ -83,6 +83,8 @@ pub struct Shape {
     locked: bool = false
     from: Bind = Bind {}
     to: Bind = Bind {}
+    /// The board it leads to.
+    link: Link = Link {}
     /// Picked for editing, about to be erased, and moving along with a frame. None of it is saved.
     on: bool = false
     fading: bool = false

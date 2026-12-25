@@ -7,13 +7,18 @@ namespace board
 /// it last changed.
 pub struct Card { path: str, name: str = "", when: str = "" }
 
-/// What is known about a card once its board has been read.
-priv struct Contents { read: bool = false, title: Vec<u32> = [], lines: Vec<Vec<u32>> = [], folded: Vec<u32> = [] }
+/// What is known about a card once its board has been read. `lines` are its typed words, and `seen`
+/// those in its pictures and handwriting.
+priv struct Contents { read: bool = false, title: Vec<u32> = [], lines: Vec<Vec<u32>> = [], seen: Vec<Vec<u32>> = [], folded: Vec<u32> = [] }
 
 priv struct Finder {
     open: bool = false
     /// Whether these are the shapes in the library instead of boards.
     shelf: bool = false
+    /// One is being chosen for a link to lead to.
+    linking: bool = false
+    /// Pictures and handwriting are still being read.
+    studying: bool = false
     /// One of them has just been added, and only needs its name.
     adding: bool = false
     cards: Vec<Card> = []
@@ -73,6 +78,7 @@ pub fn Board.card_path(b: Board, i: u64) -> str { b.finder.cards[i].path.clone()
 pub fn Board.card_letters(b: Board, i: u64) -> Vec<u32> {
     let out = b.finder.contents[i].title.clone()
     for j in 0..b.finder.contents[i].lines.len() { for c in 0..b.finder.contents[i].lines[j].len() { out.push(b.finder.contents[i].lines[j][c]) } }
+    for j in 0..b.finder.contents[i].seen.len() { for c in 0..b.finder.contents[i].seen[j].len() { out.push(b.finder.contents[i].seen[j][c]) } }
     out
 }
 
@@ -84,13 +90,8 @@ pub fn Board.fill_card(mut b: Board, i: u64, move from: Option<Board>) needs { s
     let c = c
     let lines = lines_of(c)
     if b.finder.cards[i].name.is_empty() && lines.len() > 0u64 { b.finder.contents[i].title = lines[0].clone() }
-    let folded = folded_of(b.finder.contents[i].title)
-    for j in 0..lines.len() {
-        folded.push(10u32)
-        for n in 0..lines[j].len() { folded.push(folded_one(lines[j][n])) }
-    }
     b.finder.contents[i].lines = lines
-    b.finder.contents[i].folded = folded
+    refold(mut b, i)
     let w = 340u64
     let h = 210u64
     if (b.k * w.to_f32()) > w.to_f32() * 1.2 {
@@ -102,6 +103,20 @@ pub fn Board.fill_card(mut b: Board, i: u64, move from: Option<Board>) needs { s
     let px = small_picture(mut c, w, h, w.to_f32() / (if b.finder.shelf { 240.0 } else { 500.0 }))
     b.finder.thumbs[i] = ink.image_of(move px, w, h)
     sift(mut b)
+}
+
+/// Puts together what the search looks through for card `i`.
+priv fn refold(mut b: Board, i: u64) {
+    let folded = folded_of(b.finder.contents[i].title)
+    for j in 0..b.finder.contents[i].lines.len() {
+        folded.push(10u32)
+        for n in 0..b.finder.contents[i].lines[j].len() { folded.push(folded_one(b.finder.contents[i].lines[j][n])) }
+    }
+    for j in 0..b.finder.contents[i].seen.len() {
+        folded.push(10u32)
+        for n in 0..b.finder.contents[i].seen[j].len() { folded.push(folded_one(b.finder.contents[i].seen[j][n])) }
+    }
+    b.finder.contents[i].folded = folded
 }
 
 /// All of a board on `w` by `h` pixels, with no more than `most` of them to the unit.
@@ -216,6 +231,8 @@ priv fn sift(mut b: Board) {
     b.finder.hits.clear()
     b.finder.chosen = 0u64
     for i in 0..b.finder.cards.len() {
+        // A link from a board to itself leads nowhere.
+        if i == 0u64 && b.finder.linking { continue }
         let all = true
         let known = if b.finder.contents[i].folded.len() > 0u64 { b.finder.contents[i].folded.clone() } else { folded_of(b.finder.contents[i].title) }
         for w in 0..words.len() { if !holds(known, words[w]) { all = false } }
@@ -332,12 +349,7 @@ pub fn Board.card_renamed(mut b: Board, i: u64, path: str, name: str) {
     b.finder.cards[i].path = path.clone()
     b.finder.cards[i].name = name.clone()
     b.finder.contents[i].title = codes_of(name)
-    let folded = folded_of(b.finder.contents[i].title)
-    for j in 0..b.finder.contents[i].lines.len() {
-        folded.push(10u32)
-        for n in 0..b.finder.contents[i].lines[j].len() { folded.push(folded_one(b.finder.contents[i].lines[j][n])) }
-    }
-    b.finder.contents[i].folded = folded
+    refold(mut b, i)
     sift(mut b)
 }
 
@@ -387,6 +399,13 @@ priv fn open_card(mut b: Board) {
     if b.finder.shelf {
         b.picked_file = path
         b.wanted = .Insert
+        return
+    }
+    if b.finder.linking {
+        b.new_name = b.finder.contents[i].title.clone()
+        close_finder(mut b)
+        b.picked_file = path
+        b.wanted = .Linked
         return
     }
     close_finder(mut b)
@@ -545,6 +564,9 @@ priv fn underline(b: Board, i: u64, words: Vec<Vec<u32>>) -> Vec<u32> {
             for j in 0..b.finder.contents[i].lines.len() {
                 if holds(folded_of(b.finder.contents[i].lines[j]), words[w]) { return b.finder.contents[i].lines[j].clone() }
             }
+            for j in 0..b.finder.contents[i].seen.len() {
+                if holds(folded_of(b.finder.contents[i].seen[j]), words[w]) { return b.finder.contents[i].seen[j].clone() }
+            }
         }
     }
     codes_of(if i == 0u64 && !b.finder.shelf { "Open now" } else { b.finder.cards[i].when })
@@ -610,7 +632,7 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
     }
     if b.finder.hits.len() == 0u64 {
         let empty = b.finder.shelf && b.finder.cards.len() == 0u64
-        let none = if empty { "Your library is empty" } else if b.finder.shelf { "Nothing in your library has that name." } else { "No board has that on it." }
+        let none = if empty { "Your library is empty" } else if b.finder.shelf { "Nothing in your library has that name." } else if b.finder.linking && b.finder.cards.len() < 2u64 { "There is no other board yet." } else if b.finder.studying { "Nothing yet. Still reading pictures and handwriting." } else { "No board has that on it." }
         say(b, none, Pt { x: ((b.w - said(b, none, 15.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() }, 15.0, if empty { t.plain } else { t.dim }, a, false, mut scene)
         let how = "Click something on a board with the right button and choose Add to library."
         if empty { say(b, how, Pt { x: ((b.w - said(b, how, 13.0) * k) * 0.5).floor(), y: (b.h * 0.45).floor() + 26.0 * k }, 13.0, t.dim, a, false, mut scene) }
@@ -634,7 +656,7 @@ priv fn compose_finder(b: Board, a: Area) -> ink.Scene {
     let end = base.x
     if b.finder.query.len() == 0u64 {
         let n = b.finder.cards.len()
-        say(b, if b.finder.adding { "Added to your library. Give it a name, or just press Enter." } else if b.finder.shelf { "Search your library" } else if n == 1u64 { "Search your board" } else { "Search ${n} boards" }, Pt { x: base.x + 6.0 * k, y: base.y }, 15.0, t.dim, a, false, mut scene)
+        say(b, if b.finder.adding { "Added to your library. Give it a name, or just press Enter." } else if b.finder.shelf { "Search your library" } else if b.finder.linking { "Which board should it lead to?" } else if n == 1u64 { "Search your board" } else { "Search ${n} boards" }, Pt { x: base.x + 6.0 * k, y: base.y }, 15.0, t.dim, a, false, mut scene)
     } else {
         // The end of a long search is what is being typed.
         let from = 0u64

@@ -7,10 +7,12 @@ pub enum Tool { Select, Hand, Eraser, Laser, Draw { kind: Kind } }
 
 /// What the mouse or pen is doing while it is held down.
 @derive(Copy, Eq)
-priv enum Drag { None, Pan, Draw, Move, Size { edges: u32 }, Turn, End { which: u32 }, Crop { edges: u32 }, Lasso, Erase, Laser, Caret }
+priv enum Drag { None, Pan, Draw, Move, Size { edges: u32 }, Turn, End { which: u32 }, Crop { edges: u32 }, Lasso, Erase, Laser, Caret, Tap }
 
 pub struct Board {
     shapes: Vec<Shape> = []
+    /// The board's own number, which links lead to. It stays when the file is renamed or moved.
+    id: u64 = 0
     tool: Tool = Tool.Draw { kind: Kind.Pen }
     /// How the next shape will look.
     style: Style = Style {}
@@ -42,9 +44,12 @@ pub struct Board {
     ctrl: bool = false
     /// Something only the window can do. It clears this once it has seen to it.
     wanted: Wanted = .Nothing
-    /// With `Wanted.Open` and `Wanted.Insert`: the file to open, or "" to ask for one.
+    /// With `Wanted.Follow`: where to.
+    picked_link: Link = Link {}
+    /// With `Wanted.Open`, `Wanted.Insert` and `Wanted.Linked`: the file, or "" to ask for one.
     picked_file: str = ""
-    /// With `Wanted.Rename` and `Wanted.Discard`: which card, and what to call it.
+    /// With `Wanted.Rename` and `Wanted.Discard`: which card, and what to call it. `Wanted.Linked`
+    /// leaves the title of the board there.
     picked_card: u64 = 0
     new_name: Vec<u32> = []
     /// The board's name, empty if it has none. Set it with `call_it`.
@@ -96,6 +101,11 @@ pub struct Board {
     /// The photo being cropped, 0 for none.
     priv cropping: u32 = 0
     priv finder: Finder = Finder {}
+    /// Whether a link was followed to get here, and where the next one made goes.
+    priv returns: bool = false
+    priv link_at: Pt = Pt {}
+    /// An old board shown while this one is blank.
+    priv memory: Memory = Memory {}
     /// The laser's line, oldest point first, fading away.
     priv trail: Vec<Spark> = []
 
@@ -132,7 +142,7 @@ pub struct Board {
 
 /// What was asked for with a button or key that involves files.
 @derive(Copy, Eq, Show)
-pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture, Snip, Rename, Discard, Frames, Library, Keep, Insert }
+pub enum Wanted { Nothing, New, Open, Save, SaveAs, Picture, Photo, Boards, Cut, Copy, Paste, CopyPicture, Snip, Rename, Discard, Frames, Library, Keep, Insert, Link, Linked, Follow, Return }
 
 /// Added to a character's number for the interface font.
 pub const INTERFACE: u32 = 0x1000000
@@ -183,7 +193,10 @@ pub fn Board.touch_all(mut b: Board) {
 
 /// The screen area `s` covers, with room for soft edges, for handles while it is picked, and for
 /// the caret while it is written on.
-priv fn cover(b: Board, s: Shape) -> Area { grown(screen_area(b, s.bounds), if s.on { 14.0 * b.k } else if s.id == b.editing && s.id != 0u32 { s.font * 1.2 * scale(b) + 3.0 } else { 3.0 }) }
+priv fn cover(b: Board, s: Shape) -> Area {
+    let a = grown(screen_area(b, s.bounds), if s.on { 14.0 * b.k } else if s.id == b.editing && s.id != 0u32 { s.font * 1.2 * scale(b) + 3.0 } else { 3.0 })
+    if s.link.id == 0u64 { a } else { joined(a, grown(badge_area(b, s), 2.0)) }
+}
 
 priv fn touch_at(mut b: Board, i: u64) {
     let area = cover(b, b.shapes[i])
@@ -199,6 +212,7 @@ priv fn touch_picked(mut b: Board) {
         area = grown(area, 14.0 * b.k)
         touch(mut b, area)
     }
+    for i in 0..b.shapes.len() { if b.shapes[i].on && b.shapes[i].link.id != 0u64 { touch_at(mut b, i) } }
 }
 
 /// Rebuilds shape `i` after a change, redrawing where it was and where it is.
@@ -653,6 +667,9 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
     b.slid = Pt {}
     b.strayed = false
     if grab { b.drag = .Pan; return }
+    if (b.tool == .Select || b.tool == .Hand) && badge_at(b, p) is .Some(i) { follow_link(mut b, i); return }
+    // A click opens the old board there, but a stroke across it is a stroke.
+    if inside(memory_area(b), p) { b.drag = .Tap; return }
     if b.editing != 0u32 {
         if find(b, b.editing) is .Some(e) && inside(grown(writing_area(b.shapes[e]), 4.0 / b.zoom), at) {
             b.caret = nearest_letter(b, e, at)
@@ -663,6 +680,11 @@ pub fn Board.down(mut b: Board, p: Pt, grab: bool) {
         }
         stop_typing(mut b)
     }
+    start(mut b, p, at)
+}
+
+/// Begins what the current tool does at the pixel `p`, which is `at` on the board.
+priv fn start(mut b: Board, p: Pt, at: Pt) {
     match b.tool {
         .Hand => b.drag = .Pan
         .Select => pick_down(mut b, p, at)
@@ -734,6 +756,12 @@ pub fn Board.moved(mut b: Board, p: Pt) {
     b.mouse = p
     let at = b.to_board(p)
     if apart(at, b.from) * scale(b) > 3.0 * b.k { b.strayed = true }
+    if b.drag == .Tap {
+        if !b.strayed { return }
+        b.drag = .None
+        let from = b.from
+        start(mut b, to_screen(b, from), from)
+    }
     match b.drag {
         .Pan => b.pan(p.x - was.x, p.y - was.y)
         .Draw => extend(mut b, at)
@@ -754,6 +782,7 @@ pub fn Board.moved(mut b: Board, p: Pt) {
             touch_at(mut b, e)
         }
         .None => {
+            if inside(memory_area(b), was) != inside(memory_area(b), p) { touch_memory(mut b) }
             let i = hit(b, p)
             if i != b.hover {
                 touch_tip(mut b)
@@ -764,6 +793,7 @@ pub fn Board.moved(mut b: Board, p: Pt) {
                 b.known = false
             }
         }
+        .Tap => {}
     }
     b.last = at
 }
@@ -813,6 +843,12 @@ pub fn Board.up(mut b: Board) {
         .Erase => {
             b.drag = .None
             erase_marked(mut b)
+        }
+        .Tap => {
+            b.drag = .None
+            let path = b.memory.path.clone()
+            ask(mut b, .Open)
+            b.picked_file = path
         }
         _ => b.drag = .None
     }
@@ -926,6 +962,7 @@ pub fn Board.turn_to(mut b: Board, move next: Board) {
     fresh.light = b.light
     fresh.dots = b.dots
     fresh.edits = edits
+    fresh.returns = b.returns
     bring_copied(mut fresh, b.w, b.h)
     let w = b.w
     let h = b.h
@@ -1063,12 +1100,14 @@ pub fn Board.pointer(b: Board, space: bool) -> u64 {
         .End { .. } => { return 1u64 }
         .Crop { edges } => { return if edges == 0u32 { 3u64 } else { edge_pointer(edges, picked_turn(b)) } }
         .Caret => { return 8u64 }
+        .Tap => { return 2u64 }
         _ => {}
     }
     let i = hit(b, b.mouse)
     if i == BAR { return 0u64 }
     if i != 0u64 { return 2u64 }
     if space && b.editing == 0u32 { return 2u64 }
+    if ((b.tool == .Select || b.tool == .Hand) && badge_at(b, b.mouse).is_some()) || inside(memory_area(b), b.mouse) { return 2u64 }
     let at = b.to_board(b.mouse)
     if b.editing != 0u32 {
         if find(b, b.editing) is .Some(e) && inside(writing_area(b.shapes[e]), at) { return 8u64 }

@@ -1,0 +1,141 @@
+namespace board
+
+priv fn lead(id: u64) -> Link { Link { id, name: codes_of("Kitchen") } }
+
+test "a link is made, followed, removed and undone" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        draw(mut b, .Rect, at(200.0, 200.0), at(400.0, 300.0))
+        assert stale(mut b, mut px) == 0u64
+        b.context(at(200.0, 250.0))
+        let there = middle(button(b, LINK))
+        click(mut b, there)
+        assert b.wanted == .Link && picked_count(b) == 1u64
+        b.wanted = .Nothing
+        // The board on screen isn't among the choices.
+        b.show_finder(cards(4u64))
+        b.show_links()
+        for i in 0..4u64 { b.fill_card(i, .Some(noted_board("Notes ${i}"))) }
+        assert b.finder.hits == [1u64, 2u64, 3u64].to_vec() && stale(mut b, mut px) == 0u64
+        click(mut b, middle_of(b, 1u64))
+        assert b.wanted == .Linked && b.picked_file == "b2" && b.new_name == codes_of("Notes 2") && !b.finding()
+        b.wanted = .Nothing
+        b.link_to(lead(77u64), b.new_name)
+        assert b.shapes.len() == 1u64 && b.shapes[0].link.id == 77u64 && stale(mut b, mut px) == 0u64
+        // Moving and turning take the button along.
+        drag(mut b, at(200.0, 250.0), at(320.0, 333.0))
+        assert stale(mut b, mut px) == 0u64
+        b.key(0x1Bu64, false, false)
+        assert stale(mut b, mut px) == 0u64
+        let badge = middle(badge_area(b, b.shapes[0]))
+        // With a pen in hand it is only paper.
+        use_tool(mut b, .Pen)
+        drag(mut b, badge, at(badge.x + 40.0, badge.y))
+        assert b.wanted == .Nothing && b.shapes.len() == 2u64
+        b.undo()
+        choose(mut b, .Select)
+        b.moved(badge)
+        assert b.pointer(false) == 2u64
+        click(mut b, badge)
+        assert b.wanted == .Follow && b.picked_link.id == 77u64 && b.picked_link.name == codes_of("Kitchen") && !b.busy()
+        b.wanted = .Nothing
+        // Copies lead to the same place.
+        b.key(0x41u64, true, false)
+        b.key(0x44u64, true, false)
+        assert b.shapes[1].link.id == 77u64 && stale(mut b, mut px) == 0u64
+        b.undo()
+        b.context(middle(b.shapes[0].bounds))
+        assert on_sheet(b, OPEN_LINK) && on_sheet(b, UNLINK) && !on_sheet(b, LINK)
+        let gone = middle(button(b, UNLINK))
+        click(mut b, gone)
+        assert b.shapes[0].link.id == 0u64 && stale(mut b, mut px) == 0u64
+        b.undo()
+        assert b.shapes[0].link.id == 77u64 && stale(mut b, mut px) == 0u64
+    }
+}
+
+test "a link from nothing makes a box with the name of the board" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        assert stale(mut b, mut px) == 0u64
+        b.context(at(420.0, 200.0))
+        let there = middle(button(b, LINK))
+        click(mut b, there)
+        assert b.wanted == .Link
+        b.wanted = .Nothing
+        b.link_to(lead(5u64), codes_of("Kitchen plans"))
+        assert b.shapes.len() == 1u64 && b.shapes[0].text == codes_of("Kitchen plans") && b.shapes[0].on && stale(mut b, mut px) == 0u64
+        let m = middle(b.shapes[0].bounds)
+        assert (m.x - 420.0).abs() < 6.0 && (m.y - 200.0).abs() < 6.0
+        // Every word fits in it, short or long.
+        b.link_to(lead(5u64), codes_of("again"))
+        b.key(0x1Bu64, false, false)
+        b.link_to(lead(6u64), codes_of("A much longer name that needs more than a single line there"))
+        let s = b.shapes[1]
+        for i in 0..s.letters.len() { assert s.letters[i].x >= s.a.x && s.letters[i].x <= s.z.x && s.letters[i].y >= s.a.y && s.letters[i].y <= s.z.y }
+        assert stale(mut b, mut px) == 0u64
+    }
+}
+
+test "links and the number of a board are saved" {
+    let b = small()
+    b.id = 0x1234567890ABCDEFu64
+    b.shapes[0].link = lead(0xFEDCBA0987654321u64)
+    b.shapes[0].locked = true
+    let bytes = encode(b, PLACE)
+    let all = bytes.view_of()
+    let .Some(back) = decode(all, 1.0) else { assert false; return }
+    assert back.board.id == b.id && back.board.shapes[0].link.id == b.shapes[0].link.id && back.board.shapes[0].link.name == codes_of("Kitchen") && back.board.shapes[0].locked
+    assert number_in(all[0u64..16u64], all[all.len() - 8u64..all.len()]) == b.id
+    for n in 0..all.len() { assert decode(all[0..n], 1.0).is_none() }
+}
+
+test "the button to go back comes and goes" {
+    provide { std.tasks.PoolTasks } {
+        let b = fresh()
+        let px = Vec.filled<u32>(640000u64, 0u32)
+        b.call_it("A rather long name for a board")
+        assert stale(mut b, mut px) == 0u64 && button(b, RETURN).x1 == 0.0
+        b.offer_return(true)
+        assert stale(mut b, mut px) == 0u64
+        b.turn_to(small())
+        assert bar_area(b, bars(b)[1]).x1 <= bar_area(b, bars(b)[0]).x0
+        let there = middle(button(b, RETURN))
+        click(mut b, there)
+        assert b.wanted == .Return
+        b.offer_return(false)
+        assert stale(mut b, mut px) == 0u64 && button(b, RETURN).x1 == 0.0
+    }
+}
+
+test "an old board shows on a blank one, and opens with a click but not with a stroke" {
+    provide { std.tasks.PoolTasks } {
+        for tool in [Tool.Draw { kind: .Pen }, Tool.Draw { kind: .Rect }, Tool.Select] {
+            let b = fresh()
+            let px = Vec.filled<u32>(640000u64, 0u32)
+            choose(mut b, tool)
+            assert b.may_recall() && stale(mut b, mut px) == 0u64
+            assert !b.recall("old", "", "3 weeks ago", Board.new(1.0))
+            assert b.recall("old", "", "3 weeks ago", noted_board("Holiday ideas"))
+            assert !b.may_recall() && b.memory.title == codes_of("Holiday ideas") && stale(mut b, mut px) == 0u64
+            let m = middle(memory_area(b))
+            b.moved(m)
+            assert b.pointer(false) == 2u64 && stale(mut b, mut px) == 0u64
+            drag(mut b, m, at(m.x + 90.0, m.y + 30.0))
+            assert b.wanted == .Nothing && !b.busy() && stale(mut b, mut px) == 0u64
+            if tool != .Select {
+                // The stroke starts where the pen came down.
+                assert b.shapes.len() == 1u64 && (b.shapes[0].bounds.x0 - m.x).abs() < 6.0 && memory_area(b).x1 == 0.0
+                b.undo()
+                assert stale(mut b, mut px) == 0u64
+            }
+            click(mut b, m)
+            assert b.wanted == .Open && b.picked_file == "old" && b.shapes.len() == 0u64
+            b.wanted = .Nothing
+            b.resize(1000.0, 420.0)
+            assert memory_area(b).x1 == 0.0
+        }
+    }
+}
